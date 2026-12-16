@@ -1,0 +1,17 @@
+.DS_Store
+__pycache__/
+*.pyc
+*.pyo
+dist/
+*.db
+*.sqlite3
+.rtx-spark/
+assets/icons/render_*.swift
+assets/icons/icon-a-*.png
+assets/icons/icon-b-*.png
+assets/icons/icon-c-*.png
+assets/icons/icon-a-*.svg
+assets/icons/icon-b-*.svg
+assets/icons/icon-c-*.svg
+assets/icons/status-glyphs.svg
+assets/icons/icon-and-widget-preview.png

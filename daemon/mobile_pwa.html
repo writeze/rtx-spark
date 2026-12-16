@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="RTX Spark" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/icon.png" />
+  <title>RTX Spark</title>
+  <style>
+    :root {
+      /* DESIGN.md 4px Gestalt Token Scale */
+      --s1: 4px;
+      --s2: 8px;
+      --s3: 12px;
+      --s4: 16px;
+      --s5: 20px;
+      --s6: 24px;
+      --r-seg: 4px;
+      --r-chip: 8px;
+      --r-slot: 12px;
+      --r-widget: 28px;
+      --primary: #5AC8FA;
+      --warning: #FBBF24;
+      --error: #F87171;
+      --ink: rgba(255, 255, 255, 0.94);
+      --body: rgba(255, 255, 255, 0.82);
+      --muted: rgba(255, 255, 255, 0.62);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 76% 86%, rgba(210, 122, 84, 0.42), transparent 56%),
+        linear-gradient(145deg, #24304A 0%, #3E3C50 48%, #7E4A3B 100%);
+      padding: calc(env(safe-area-inset-top) + var(--s5)) var(--s5) calc(env(safe-area-inset-bottom) + var(--s6));
+      display: flex;
+      justify-content: center;
+    }
+    .shell {
+      width: 100%;
+      max-width: 420px;
+      display: flex;
+      flex-direction: column;
+      gap: var(--s5);
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 var(--s1);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: var(--s2);
+      font-weight: 600;
+      font-size: 16px;
+    }
+    .brand img {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+    }
+    .lang-btn {
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.26);
+      color: var(--ink);
+      border-radius: 9999px;
+      height: 28px;
+      padding: 0 var(--s3);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+    }
+    /* True Liquid Glass Surface */
+    .glass-card {
+      position: relative;
+      border-radius: var(--r-widget);
+      padding: var(--s4);
+      background: linear-gradient(145deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.08) 52%, rgba(15, 23, 42, 0.18) 100%);
+      backdrop-filter: blur(28px) saturate(185%);
+      -webkit-backdrop-filter: blur(28px) saturate(185%);
+      border: 1px solid rgba(255, 255, 255, 0.34);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.50),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+        0 12px 32px rgba(0, 0, 0, 0.24);
+      display: flex;
+      flex-direction: column;
+      gap: var(--s4);
+    }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
+    .hero-block { display: flex; flex-direction: column; gap: var(--s1); }
+    .hero-num {
+      font-family: "SF Pro Rounded", -apple-system, sans-serif;
+      font-size: 44px;
+      font-weight: 300;
+      line-height: 1.08;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+    }
+    .unit { font-size: 16px; color: var(--muted); margin-left: var(--s1); }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--s1);
+      height: 24px;
+      padding: 0 var(--s2);
+      border-radius: 9999px;
+      font-size: 11px;
+      font-weight: 500;
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.20);
+      color: var(--ink);
+    }
+    .pill.running { background: rgba(90, 200, 250, 0.22); border-color: rgba(90, 200, 250, 0.45); color: #BAE6FD; }
+    .pill.waiting { background: rgba(251, 191, 36, 0.22); border-color: rgba(251, 191, 36, 0.48); color: #FDE68A; }
+    .metrics { display: flex; gap: var(--s3); flex-wrap: wrap; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .metrics strong { color: var(--ink); font-weight: 500; margin-left: var(--s1); }
+    .sparkline { width: 100%; height: 40px; display: block; }
+    .segs { display: flex; gap: var(--s1); }
+    .seg { flex: 1; height: 4px; border-radius: var(--r-seg); background: rgba(255, 255, 255, 0.18); }
+    .seg.on { background: var(--primary); }
+    /* Concentric nested input slot: 28 - 16 = 12px */
+    .input-slot {
+      display: flex;
+      align-items: center;
+      gap: var(--s2);
+      height: 40px;
+      padding: 0 var(--s2) 0 var(--s3);
+      border-radius: var(--r-slot);
+      background: rgba(11, 15, 24, 0.28);
+      border: 1px solid rgba(255, 255, 255, 0.20);
+    }
+    .input-slot input {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: var(--ink);
+      font-size: 13px;
+    }
+    .input-slot input::placeholder { color: var(--muted); }
+    .btn {
+      border: none;
+      border-radius: 9999px;
+      height: 28px;
+      padding: 0 var(--s3);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      color: #0B1220;
+      background: var(--primary);
+    }
+    .btn.ghost {
+      background: rgba(255, 255, 255, 0.14);
+      color: var(--ink);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+    }
+    .btn.warn { background: var(--warning); color: #1C1304; }
+    .sub { font-size: 12px; color: var(--muted); line-height: 1.45; }
+    .item {
+      padding: var(--s3);
+      border-radius: var(--r-slot);
+      background: rgba(11, 15, 24, 0.22);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      display: flex;
+      flex-direction: column;
+      gap: var(--s2);
+    }
+    .title { font-size: 14px; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/icon.png" alt="RTX Spark" />
+        <span>RTX Spark</span>
+      </div>
+      <button class="lang-btn" id="langToggle" onclick="toggleLang()">EN</button>
+    </header>
+
+    <!-- Primary Liquid Glass Summary Card -->
+    <section class="glass-card" id="summaryCard">
+      <div class="row">
+        <span class="pill" id="statePill">—</span>
+        <span class="sub" id="vdeskBadge">—</span>
+      </div>
+
+      <div class="row" style="align-items:flex-end;">
+        <div class="hero-block">
+          <div class="hero-num" id="heroMetric">—</div>
+          <div class="title" id="headline">—</div>
+        </div>
+        <div style="text-align:right;">
+          <div class="sub" id="peakTag">—</div>
+        </div>
+      </div>
+
+      <svg class="sparkline" id="sparkSvg" viewBox="0 0 320 40" preserveAspectRatio="none"></svg>
+
+      <div class="metrics" id="metricsRow"></div>
+
+      <div id="taskProgressWrap" style="display:none; flex-direction:column; gap:8px;">
+        <div class="row">
+          <span class="sub" id="taskStepLabel">—</span>
+          <button class="btn ghost" id="cancelTaskBtn" onclick="cancelActiveTask()"></button>
+        </div>
+        <div class="segs" id="taskSegs"></div>
+      </div>
+
+      <form class="input-slot" onsubmit="submitPrompt(event)">
+        <input id="promptInput" autocomplete="off" />
+        <button class="btn" type="submit" id="sendBtn">Go</button>
+      </form>
+    </section>
+
+    <!-- ToDesk Access Gate Card (shown when pending or active) -->
+    <section class="glass-card" id="accessCard" style="display:none;"></section>
+
+    <!-- Token / TTFT Diagnostic Card -->
+    <section class="glass-card" id="ttftCard">
+      <div class="row">
+        <span class="title" id="ttftTitle"></span>
+        <button class="btn ghost" id="probeBtn" onclick="runProbe()"></button>
+      </div>
+      <div class="sub" id="ttftDiag">—</div>
+      <div class="sub" id="ttftRec" style="opacity:0.85;">—</div>
+    </section>
+  </main>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    const TOKEN = params.get("token") || localStorage.getItem("spark_token") || "";
+    if (params.get("token")) localStorage.setItem("spark_token", params.get("token"));
+
+    let lang = localStorage.getItem("spark_lang") || ((navigator.language || "").startsWith("zh") ? "zh" : "en");
+    let latestSummary = null;
+
+    const I18N = {
+      zh: {
+        toggle: "EN",
+        idle: "空闲待命",
+        running: "运行中",
+        waiting: "等待放行",
+        peakLabel: "峰值",
+        tempLabel: "最高温度",
+        vramLabel: "显存",
+        placeholder: "交代任务或追加条件，免 SSH…",
+        send: "派发",
+        stop: "停止剩余",
+        ttftTitle: "首字延迟与显存诊断（按需）",
+        probe: "首字检测",
+        probing: "检测中…",
+        approve30: "放行 30 分钟",
+        reject: "拒绝",
+        revoke: "立即收回",
+        vdeskReady: "虚拟屏就绪",
+        vdeskRemote: "ToDesk 远控中",
+        accessTitle: "远程放行审批",
+      },
+      en: {
+        toggle: "中文",
+        idle: "Idle",
+        running: "Running",
+        waiting: "Needs Approval",
+        peakLabel: "Peak",
+        tempLabel: "Peak Temp",
+        vramLabel: "VRAM",
+        placeholder: "Dispatch task or refine, no SSH…",
+        send: "Send",
+        stop: "Stop",
+        ttftTitle: "TTFT & VRAM Diagnostics (On-Demand)",
+        probe: "Probe TTFT",
+        probing: "Probing…",
+        approve30: "Approve 30m",
+        reject: "Reject",
+        revoke: "Revoke Now",
+        vdeskReady: "Virtual Display Ready",
+        vdeskRemote: "ToDesk Active",
+        accessTitle: "Remote Access Gate",
+      },
+    };
+
+    function t(k) { return I18N[lang][k]; }
+
+    function toggleLang() {
+      lang = lang === "zh" ? "en" : "zh";
+      localStorage.setItem("spark_lang", lang);
+      if (latestSummary) render(latestSummary);
+    }
+
+    async function api(path, method = "GET", body = null) {
+      const headers = {};
+      if (TOKEN) headers["Authorization"] = `Bearer ${TOKEN}`;
+      if (body) headers["Content-Type"] = "application/json";
+      const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+      return res.json();
+    }
+
+    function drawWaveform(wf) {
+      const svg = document.getElementById("sparkSvg");
+      if (!wf || wf.length < 2) { svg.innerHTML = ""; return; }
+      const vals = wf.map(p => p.power_w || 0);
+      const maxV = Math.max(120, ...vals) * 1.08;
+      let html = "";
+      for (let i = 1; i < wf.length; i++) {
+        const x1 = ((i - 1) / (wf.length - 1)) * 320;
+        const y1 = 36 - ((vals[i - 1] / maxV) * 32);
+        const x2 = (i / (wf.length - 1)) * 320;
+        const y2 = 36 - ((vals[i] / maxV) * 32);
+        const isPeak = wf[i].is_peak || wf[i - 1].is_peak;
+        const stroke = isPeak ? "#5AC8FA" : "rgba(255,255,255,0.28)";
+        const width = isPeak ? 2.4 : 1.4;
+        html += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${stroke}" stroke-width="${width}" stroke-linecap="round"/>`;
+      }
+      svg.innerHTML = html;
+    }
+
+    function render(s) {
+      latestSummary = s;
+      document.getElementById("langToggle").textContent = t("toggle");
+      document.getElementById("promptInput").placeholder = t("placeholder");
+      document.getElementById("sendBtn").textContent = t("send");
+      document.getElementById("cancelTaskBtn").textContent = t("stop");
+      document.getElementById("ttftTitle").textContent = t("ttftTitle");
+      document.getElementById("probeBtn").textContent = t("probe");
+
+      const pill = document.getElementById("statePill");
+      pill.className = "pill " + (s.node_state || "idle");
+      pill.textContent = t(s.node_state === "waiting" ? "waiting" : s.node_state === "running" ? "running" : "idle");
+
+      const vd = s.virtual_desktop || {};
+      document.getElementById("vdeskBadge").textContent = vd.remote_control_active ? t("vdeskRemote") : `${t("vdeskReady")} · ${vd.resolution || ""}`;
+
+      const pt = s.primary_task;
+      if (s.pending_access_count > 0) {
+        document.getElementById("heroMetric").innerHTML = `${s.pending_access_count}<span class="unit">${lang === "zh" ? "项" : "req"}</span>`;
+      } else if (pt && pt.status === "running") {
+        document.getElementById("heroMetric").textContent = `${pt.step_index}/${pt.step_total}`;
+      } else {
+        const pw = s.current && s.current.power_w != null ? Math.round(s.current.power_w) : "—";
+        document.getElementById("heroMetric").innerHTML = `${pw}<span class="unit">W</span>`;
+      }
+
+      document.getElementById("headline").textContent = lang === "zh" ? s.headline_zh : s.headline_en;
+      const pk = s.peaks || {};
+      document.getElementById("peakTag").textContent = pk.power_w
+        ? `${t("peakLabel")} ${Math.round(pk.power_w)}W · ${pk.power_at || ""}`
+        : "";
+
+      drawWaveform(s.waveform || []);
+
+      const cur = s.current || {};
+      document.getElementById("metricsRow").innerHTML = `
+        <span>${t("peakLabel")}<strong>${pk.power_w != null ? Math.round(pk.power_w) + "W" : "—"}</strong></span>
+        <span>${t("tempLabel")}<strong>${pk.temp_c != null ? Math.round(pk.temp_c) + "°" : "—"}</strong></span>
+        <span>${t("vramLabel")}<strong>${cur.vram_used_gb != null ? cur.vram_used_gb + "G" : "—"}</strong></span>
+      `;
+
+      const wrap = document.getElementById("taskProgressWrap");
+      if (pt && pt.status === "running") {
+        wrap.style.display = "flex";
+        document.getElementById("taskStepLabel").textContent = lang === "zh" ? pt.step_label_zh : pt.step_label_en;
+        let segHtml = "";
+        for (let i = 0; i < pt.step_total; i++) {
+          segHtml += `<div class="seg ${i < pt.step_index ? "on" : ""}"></div>`;
+        }
+        document.getElementById("taskSegs").innerHTML = segHtml;
+      } else {
+        wrap.style.display = "none";
+      }
+
+      // Access gate card
+      const accCard = document.getElementById("accessCard");
+      const allAcc = [...(s.pending_access || []), ...(s.active_access || [])];
+      if (allAcc.length > 0) {
+        accCard.style.display = "flex";
+        accCard.innerHTML = `<div class="title">${t("accessTitle")}</div>` + allAcc.map(r => `
+          <div class="item">
+            <div class="row">
+              <span class="title">${r.tool} · ${lang === "zh" ? r.requester : r.requester_en}</span>
+              <span class="pill ${r.status === "pending" ? "waiting" : "running"}">${r.status}</span>
+            </div>
+            <div class="sub">${lang === "zh" ? r.reason_zh : r.reason_en}</div>
+            <div class="row" style="justify-content:flex-end;">
+              ${r.status === "pending"
+                ? `<button class="btn ghost" onclick="decideAccess('${r.id}','reject')">${t("reject")}</button>
+                   <button class="btn warn" onclick="decideAccess('${r.id}','approve')">${t("approve30")}</button>`
+                : `<button class="btn ghost" onclick="decideAccess('${r.id}','revoke')">${t("revoke")}</button>`}
+            </div>
+          </div>
+        `).join("");
+      } else {
+        accCard.style.display = "none";
+      }
+
+      const inf = s.inference || {};
+      document.getElementById("ttftDiag").textContent = lang === "zh" ? inf.diagnosis_zh : inf.diagnosis_en;
+      document.getElementById("ttftRec").textContent = lang === "zh" ? inf.recommendation_zh : inf.recommendation_en;
+    }
+
+    async function refresh() {
+      const s = await api("/v1/summary");
+      render(s);
+    }
+
+    async function submitPrompt(ev) {
+      ev.preventDefault();
+      const input = document.getElementById("promptInput");
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      if (latestSummary && latestSummary.primary_task && latestSummary.primary_task.status === "running" && (text.includes("只要") || text.toLowerCase().includes("only"))) {
+        await api(`/v1/tasks/${latestSummary.primary_task.id}/refine`, "POST", { instruction: text });
+      } else {
+        await api("/v1/tasks", "POST", { prompt: text, client_request_id: `pwa_${Date.now()}` });
+      }
+      await refresh();
+    }
+
+    async function cancelActiveTask() {
+      if (latestSummary && latestSummary.primary_task) {
+        await api(`/v1/tasks/${latestSummary.primary_task.id}/cancel`, "POST", {});
+        await refresh();
+      }
+    }
+
+    async function decideAccess(id, action) {
+      await api(`/v1/access/${id}/decide`, "POST", { action, ttl_minutes: 30 });
+      await refresh();
+    }
+
+    async function runProbe() {
+      const btn = document.getElementById("probeBtn");
+      btn.textContent = t("probing");
+      await api("/v1/inference/probe", "POST", {});
+      await refresh();
+    }
+
+    refresh();
+    // Low-frequency calm refresh (30s) + event-driven SSE wakeup
+    setInterval(refresh, 30000);
+    const sseUrl = TOKEN ? `/v1/events?token=${encodeURIComponent(TOKEN)}` : "/v1/events";
+    const es = new EventSource(sseUrl);
+    ["peak_highlight", "task_created", "task_updated", "access_requested", "access_approved", "access_auto_approved", "access_revoked", "inference_probe"].forEach(ev => {
+      es.addEventListener(ev, () => refresh());
+    });
+  </script>
+</body>
+</html>
