@@ -14,9 +14,9 @@ enum Space {
 enum Radius {
     static let segment: CGFloat = 4
     static let chip: CGFloat = 8
-    static let nestedSlot: CGFloat = 12 // 28 - 16 = 12 concentric
-    static let drawer: CGFloat = 20
-    static let widget: CGFloat = 28
+    static let nestedSlot: CGFloat = 12 // 32 - 20 = 12 exact concentric
+    static let drawer: CGFloat = 32
+    static let widget: CGFloat = 32
 }
 
 extension Color {
@@ -148,9 +148,17 @@ struct VirtualDesktopInfo: Decodable {
 
 struct InferenceHealth: Decodable {
     let auto_probe_enabled: Bool
+    let selection_mode: String?
+    let selected_model: String?
     let vram_spill_detected: Bool
     let last_ttft_ms: Int?
     let last_tokens_per_sec: Double?
+    let baseline_mean_ttft_ms: Int?
+    let baseline_mean_tps: Double?
+    let delta_ttft_pct: Double?
+    let within_baseline: Bool?
+    let attention_needed: Bool?
+    let run_count: Int?
     let last_probe_at: String?
     let status: String
     let diagnosis_zh: String
@@ -217,7 +225,7 @@ extension SparkSummary {
             headline_en: "Find white robot waving clip",
             sample_interval_sec: 30,
             sampled_at: "14:46",
-            current: CurrentSample(hhmm: "14:46", power_w: 74.4, temp_c: 67, gpu_util: 96, vram_used_gb: 14.2, vram_total_gb: 128, is_peak: false),
+            current: CurrentSample(hhmm: "14:46", power_w: 74.4, temp_c: 67, gpu_util: 96, vram_used_gb: 14.2, vram_total_gb: 48, is_peak: false),
             peaks: PeakSummary(power_w: 138, power_at: "14:20", temp_c: 76, temp_at: "14:20", vram_used_gb: 14.6, threshold_w: 95, is_peak_active: false),
             waveform: wf,
             primary_task: ManagedTask(
@@ -287,15 +295,23 @@ extension SparkSummary {
             ),
             inference: InferenceHealth(
                 auto_probe_enabled: false,
+                selection_mode: "auto",
+                selected_model: "qwen4:14b-q4_K_M",
                 vram_spill_detected: false,
                 last_ttft_ms: 184,
                 last_tokens_per_sec: 68.4,
+                baseline_mean_ttft_ms: 192,
+                baseline_mean_tps: 66.8,
+                delta_ttft_pct: -4.2,
+                within_baseline: true,
+                attention_needed: false,
+                run_count: 2,
                 last_probe_at: "14:40",
-                status: "healthy",
-                diagnosis_zh: "首字 184 ms · 68.4 tok/s · 全量驻留显存（无溢出）",
-                diagnosis_en: "TTFT 184 ms · 68.4 tok/s · 100% VRAM resident",
-                recommendation_zh: "默认关闭自动探测，按需检测零额外 Token 消耗。",
-                recommendation_en: "Auto probe is off by default; zero idle token burn."
+                status: "within_baseline",
+                diagnosis_zh: "qwen4:14b-q4_K_M · 在均值范围内，无需关注（首字 184 ms ≈ 均值 192 ms）",
+                diagnosis_en: "qwen4:14b-q4_K_M · Within baseline, no action needed (184 ms ≈ avg 192 ms)",
+                recommendation_zh: "本次与上次运行波动在正常区间，可由智能体自动选模或在下方手动指定。",
+                recommendation_en: "Run-to-run variance is normal; agent auto-selects or pick manually below."
             )
         )
     }
@@ -306,7 +322,7 @@ extension ModelInventory {
         ModelInventory(
             checked_at: "14:46",
             windows: [
-                ModelEntry(name: "qwen2.5:14b-q4_K_M", location: "C:\\Users\\Spark\\.ollama\\models", size_gb: 9.0, quant: "Q4_K_M", state: "loaded"),
+                ModelEntry(name: "qwen4:14b-q4_K_M", location: "C:\\Users\\Spark\\.ollama\\models", size_gb: 9.6, quant: "Q4_K_M", state: "loaded"),
                 ModelEntry(name: "whisper-large-v3-turbo", location: "D:\\Models\\whisper", size_gb: 1.6, quant: "FP16", state: "downloaded"),
                 ModelEntry(name: "siglip-so400m", location: "D:\\Models\\siglip", size_gb: 1.7, quant: "FP16", state: "downloaded"),
             ],
@@ -552,6 +568,21 @@ class SparkStore: ObservableObject {
         }
     }
 
+    func selectMonitoredModel(mode: String, model: String? = nil) {
+        if !connected || useDemoMode {
+            let label = mode == "auto" ? l10n.t("已切换为智能体自动选模", "Switched to Agent Auto model selection") : l10n.t("已指定监测模型：\(model ?? "")", "Monitoring model: \(model ?? "")")
+            showToast(label)
+            return
+        }
+        var body: [String: Any] = ["mode": mode]
+        if let m = model { body["model"] = m }
+        guard let req = makeRequest("/v1/inference/select-model", method: "POST", body: body) else { return }
+        Task {
+            _ = try? await URLSession.shared.data(for: req)
+            self.refreshNow()
+        }
+    }
+
     func showToast(_ msg: String) {
         toastMessage = msg
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { [weak self] in
@@ -560,15 +591,14 @@ class SparkStore: ObservableObject {
     }
 }
 
-// MARK: - Native macOS Liquid Glass Surface
+// MARK: - Native macOS Liquid Glass Surface (Real macOS 26+ .glassEffect(.clear) + Fallback)
 struct VisualEffectGlass: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .hudWindow
+    var material: NSVisualEffectView.Material = .underWindowBackground
     func makeNSView(context: Context) -> NSVisualEffectView {
         let v = NSVisualEffectView()
         v.material = material
         v.blendingMode = .behindWindow
         v.state = .active
-        v.appearance = NSAppearance(named: .darkAqua)
         return v
     }
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
@@ -583,37 +613,62 @@ struct LiquidGlassShell<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        content()
-            .padding(Space.s4)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let inner = content()
+            .padding(Space.s5) // 20px generous corner clearance matching R=32 concentric (32 - 20 = 12)
             .frame(width: width, height: height, alignment: .topLeading)
-            .background(
-                ZStack {
-                    if useLiveBlur {
-                        VisualEffectGlass(material: .hudWindow)
-                    }
-                    Color.white.opacity(0.11)
-                    tint
-                    // Liquid Glass top refractive sheen
-                    LinearGradient(
-                        colors: [.white.opacity(0.24), .white.opacity(0.04), .black.opacity(0.14)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing
-                    )
+
+        Group {
+            if useLiveBlur {
+                if #available(macOS 26.0, *) {
+                    // Authentic native macOS Liquid Glass (.clear) — ultra-transparent optical refraction
+                    inner
+                        .background(tint.opacity(0.28), in: shape)
+                        .glassEffect(.clear, in: shape)
+                        .shadow(color: .black.opacity(0.18), radius: 16, x: 0, y: 8)
+                } else {
+                    inner
+                        .background(
+                            ZStack {
+                                VisualEffectGlass(material: .underWindowBackground)
+                                Color.white.opacity(0.06)
+                                tint.opacity(0.22)
+                            }
+                        )
+                        .clipShape(shape)
+                        .overlay(fresnelRim(shape))
+                        .shadow(color: .black.opacity(0.20), radius: 16, x: 0, y: 8)
                 }
-            )
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(
-                // Asymmetric Liquid Glass specular rim
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [.white.opacity(0.60), .white.opacity(0.16), .white.opacity(0.30)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1.1
+            } else {
+                // Crystal-clear optical glass preview for headless screenshot export (matches native Liquid Glass clarity)
+                inner
+                    .background(
+                        ZStack {
+                            Color.white.opacity(0.06)
+                            tint.opacity(0.16)
+                            LinearGradient(
+                                colors: [.white.opacity(0.16), .white.opacity(0.02), .white.opacity(0.05)],
+                                startPoint: .topLeading, endPoint: .bottomTrailing
+                            )
+                        }
                     )
+                    .clipShape(shape)
+                    .overlay(fresnelRim(shape))
+                    .shadow(color: .black.opacity(0.18), radius: 18, x: 0, y: 8)
+            }
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    func fresnelRim(_ shape: RoundedRectangle) -> some View {
+        shape
+            .strokeBorder(
+                LinearGradient(
+                    colors: [.white.opacity(0.62), .white.opacity(0.12), .white.opacity(0.36)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                ),
+                lineWidth: 1.0
             )
-            .shadow(color: .black.opacity(0.26), radius: 18, x: 0, y: 10)
-            .environment(\.colorScheme, .dark)
     }
 }
 
@@ -655,39 +710,26 @@ struct StatusGlyph: View {
     }
 }
 
-// MARK: - Peak-Highlighted Waveform (Quiet Baseline + Luminous Peak Bursts)
-struct PeakWaveformView: View {
+// MARK: - Peak-Highlighted Discrete Load Bars (Quiet Baseline + Highlighted High-Load Peaks)
+struct PeakBarsView: View {
     let points: [WaveformPoint]
     var body: some View {
-        Canvas { ctx, sz in
-            guard points.count >= 2 else { return }
-            let vals = points.map { $0.power_w ?? 0 }
-            let maxV = max(120.0, (vals.max() ?? 100.0) * 1.10)
-            for i in 1..<points.count {
-                let x1 = sz.width * CGFloat(i - 1) / CGFloat(points.count - 1)
-                let y1 = sz.height * (1.0 - CGFloat(vals[i - 1] / maxV))
-                let x2 = sz.width * CGFloat(i) / CGFloat(points.count - 1)
-                let y2 = sz.height * (1.0 - CGFloat(vals[i] / maxV))
-                let isPeak = points[i].is_peak || points[i - 1].is_peak
-                var seg = Path()
-                seg.move(to: CGPoint(x: x1, y: y1))
-                seg.addLine(to: CGPoint(x: x2, y: y2))
-                ctx.stroke(
-                    seg,
-                    with: .color(isPeak ? Palette.primary : Color.white.opacity(0.28)),
-                    style: StrokeStyle(lineWidth: isPeak ? 2.2 : 1.3, lineCap: .round)
-                )
-            }
-            if let maxIdx = vals.indices.max(by: { vals[$0] < vals[$1] }), vals[maxIdx] >= 90 {
-                let px = sz.width * CGFloat(maxIdx) / CGFloat(points.count - 1)
-                let py = sz.height * (1.0 - CGFloat(vals[maxIdx] / maxV))
-                ctx.fill(Path(ellipseIn: CGRect(x: px - 2.5, y: py - 2.5, width: 5, height: 5)), with: .color(.white))
+        let bars = Array(points.suffix(18))
+        let vals = bars.map { $0.power_w ?? 0 }
+        let maxV = max(140.0, vals.max() ?? 140.0)
+        HStack(alignment: .bottom, spacing: 3) {
+            ForEach(Array(bars.enumerated()), id: \.offset) { _, pt in
+                let ratio = max(0.12, min(1.0, (pt.power_w ?? 0) / maxV))
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(pt.is_peak ? Palette.primary : Color.white.opacity(0.24))
+                    .frame(width: 4, height: max(4, CGFloat(ratio) * 32))
             }
         }
+        .frame(height: 32, alignment: .bottom)
     }
 }
 
-// MARK: - 1:1 Compact Liquid Glass Widget (184 x 184)
+// MARK: - 1:1 Compact Liquid Glass Widget (200 x 200, padding 20, R=32 -> Memory + Temp + Headless State)
 struct CompactWidgetView: View {
     @ObservedObject var store: SparkStore
     var useLiveBlur: Bool = true
@@ -698,89 +740,102 @@ struct CompactWidgetView: View {
         let s = store.summary
         let l = store.l10n
         let waiting = (s.pending_access_count ?? 0) > 0
-        let tint = waiting ? Color(hex: 0x452A14).opacity(0.26) : Color(hex: 0x1E293B).opacity(0.18)
+        let busy = s.node_state == "running"
+        let tint = waiting ? Color(hex: 0xF59E0B).opacity(0.14) : Color.clear
 
-        LiquidGlassShell(width: 184, height: 184, cornerRadius: Radius.widget, tint: tint, useLiveBlur: useLiveBlur) {
+        let gpuPct = Int(round(s.current?.gpu_util ?? 0))
+        let tempStr = s.current?.temp_c.map { String(format: "%.0f°", $0) } ?? "—"
+        let vramUsed = s.current?.vram_used_gb ?? 0
+        let vramTotal = max(1.0, s.current?.vram_total_gb ?? 48.0)
+        let rawRatio = min(1.0, max(0.0, vramUsed / vramTotal))
+        let vramBarRatio = max(0.04, rawRatio)
+        let vramBig = String(format: "%.1f", vramUsed)
+        let vramDenom = String(format: "/%.0fG", vramTotal)
+
+        // Headless screen-off state judgment at a glance
+        let badgeText = waiting ? l.t("需关注", "Action") : (busy ? l.t("息屏运行", "Active") : l.t("息屏待命", "Standby"))
+        let badgeBg = waiting ? Palette.warning : (busy ? Palette.primary.opacity(0.26) : Color.white.opacity(0.14))
+        let badgeFg = waiting ? Color(hex: 0x1C1304) : (busy ? Palette.primaryBright : Palette.ink)
+
+        LiquidGlassShell(width: 200, height: 200, cornerRadius: Radius.widget, tint: tint, useLiveBlur: useLiveBlur) {
             VStack(alignment: .leading, spacing: 0) {
-                // Group 1: Identity + Hero Metric (4px atomic spacing)
+                // Row 1: Identity + Headless/Screen-Off State Verdict
+                HStack(spacing: Space.s2) {
+                    Text(s.device_name)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundColor(Palette.ink)
+                    Spacer()
+                    Text(badgeText)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(badgeFg)
+                        .padding(.horizontal, Space.s2)
+                        .frame(height: 20)
+                        .background(Capsule().fill(badgeBg))
+                }
+
+                Spacer(minLength: Space.s2)
+
+                // Row 2: Core Hero — VRAM Occupancy + Temperature (never truncates even at 47.9/48G)
                 VStack(alignment: .leading, spacing: Space.s1) {
-                    HStack(spacing: Space.s1) {
-                        Text(s.device_name)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(Palette.ink)
-                        Image(systemName: "location.north.fill")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .rotationEffect(.degrees(45))
-                            .foregroundColor(Color.white.opacity(0.72))
-                        Spacer()
-                        Button(action: onMenu) {
-                            Image(systemName: "ellipsis")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(Palette.muted)
-                        }.buttonStyle(.plain)
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        HStack(alignment: .firstTextBaseline, spacing: 2) {
+                            Text(vramBig)
+                                .font(.system(size: 32, weight: .light, design: .rounded))
+                                .monospacedDigit().foregroundColor(Palette.ink)
+                            Text(vramDenom)
+                                .font(.system(size: 12.5, weight: .regular, design: .rounded))
+                                .monospacedDigit().foregroundColor(Palette.muted)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: Space.s1)
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(tempStr)
+                                .font(.system(size: 16, weight: .medium, design: .rounded))
+                                .monospacedDigit().foregroundColor(Palette.ink)
+                            Text("GPU \(gpuPct)%")
+                                .font(.system(size: 10.5, design: .rounded))
+                                .monospacedDigit().foregroundColor(Palette.muted)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
                     }
 
-                    HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
-                        if waiting {
-                            Text("\(s.pending_access_count ?? 1)")
-                                .font(.system(size: 44, weight: .light, design: .rounded))
-                                .monospacedDigit().foregroundColor(Palette.ink)
-                            Text(l.t("项", "req"))
-                                .font(.system(size: 16, weight: .regular, design: .rounded))
-                                .foregroundColor(Palette.muted)
-                        } else if let pt = s.primary_task, pt.status == "running" {
-                            Text("\(pt.step_index)/\(pt.step_total)")
-                                .font(.system(size: 44, weight: .light, design: .rounded))
-                                .monospacedDigit().foregroundColor(Palette.ink)
-                        } else {
-                            let wStr = s.current?.power_w.map { String(format: "%.0f", $0) } ?? "—"
-                            Text(wStr)
-                                .font(.system(size: 44, weight: .light, design: .rounded))
-                                .monospacedDigit().foregroundColor(Palette.ink)
-                            Text("W")
-                                .font(.system(size: 16, weight: .regular, design: .rounded))
-                                .foregroundColor(Palette.muted)
-                        }
-                    }
+                    Text(waiting ? l.t("ToDesk 待放行", "ToDesk Approval") : (busy ? l.t(s.headline_zh, s.headline_en) : l.t("无需关注 · 息屏平稳", "All calm · Headless idle")))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(waiting ? Palette.warning : Palette.body)
+                        .lineLimit(1)
                 }
 
                 Spacer(minLength: Space.s3)
 
-                // Group 2: Status + Peak Summary (Weather High/Low pattern)
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    VStack(alignment: .leading, spacing: Space.s1) {
-                        StatusGlyph(state: waiting ? "waiting" : s.node_state, size: 20)
-                        Text(waiting ? l.t("ToDesk 待放行", "ToDesk Approval") : l.t(s.headline_zh, s.headline_en))
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundColor(Palette.ink)
-                            .lineLimit(1)
+                // Row 3: Visual Memory Occupancy Bar (instant remaining headroom)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    HStack {
+                        Text(l.t("显存占用", "Memory"))
+                            .font(.system(size: 11, weight: .medium)).foregroundColor(Palette.muted)
+                        Spacer()
+                        Text("\(Int(round(rawRatio * 100)))%")
+                            .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                            .monospacedDigit().foregroundColor(Palette.ink)
                     }
-
-                    HStack(spacing: Space.s3) {
-                        HStack(spacing: Space.s1) {
-                            Text(l.t("峰值", "Peak"))
-                                .font(.system(size: 11, weight: .medium)).foregroundColor(Palette.muted)
-                            Text(s.peaks?.power_w.map { String(format: "%.0fW", $0) } ?? "—")
-                                .font(.system(size: 13, weight: .medium, design: .rounded))
-                                .monospacedDigit().foregroundColor(Palette.ink)
-                        }
-                        HStack(spacing: Space.s1) {
-                            Text(l.t("最高", "Max"))
-                                .font(.system(size: 11, weight: .medium)).foregroundColor(Palette.muted)
-                            Text(s.peaks?.temp_c.map { String(format: "%.0f°", $0) } ?? "—")
-                                .font(.system(size: 13, weight: .medium, design: .rounded))
-                                .monospacedDigit().foregroundColor(Palette.ink)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.16))
+                            Capsule()
+                                .fill(waiting ? Palette.warning : (busy ? Palette.primary : Color.white.opacity(0.62)))
+                                .frame(width: max(8, geo.size.width * CGFloat(vramBarRatio)))
                         }
                     }
+                    .frame(height: 4)
                 }
             }
             .contentShape(Rectangle())
             .onTapGesture { onOpenDetail() }
+            .contextMenu { Button(l.t("选项…", "Options…"), action: onMenu) }
         }
     }
 }
 
-// MARK: - 2:1 Expanded Liquid Glass Widget (388 x 184, exact 184*2 + 20)
+// MARK: - 2:1 Expanded Liquid Glass Widget (420 x 200, exact 200*2 + 20, R=32 -> nested R=12)
 struct ExpandedWidgetView: View {
     @ObservedObject var store: SparkStore
     var useLiveBlur: Bool = true
@@ -791,16 +846,19 @@ struct ExpandedWidgetView: View {
         let s = store.summary
         let l = store.l10n
         let waiting = (s.pending_access_count ?? 0) > 0
+        let gpuPct = Int(round(s.current?.gpu_util ?? 0))
+        let vramUsed = s.current?.vram_used_gb ?? 0
+        let vramTotal = s.current?.vram_total_gb ?? 48.0
 
         LiquidGlassShell(
-            width: 388, height: 184, cornerRadius: Radius.widget,
-            tint: waiting ? Color(hex: 0x452A14).opacity(0.22) : Color(hex: 0x1E293B).opacity(0.18),
+            width: 420, height: 200, cornerRadius: Radius.widget,
+            tint: waiting ? Color(hex: 0xF59E0B).opacity(0.10) : Color.clear,
             useLiveBlur: useLiveBlur
         ) {
             VStack(alignment: .leading, spacing: 0) {
-                // Row 1: Header + Virtual Desktop & Peak Pill
+                // Row 1: Identity + Virtual Desktop + Attention verdict
                 HStack(alignment: .center, spacing: Space.s2) {
-                    StatusGlyph(state: s.node_state, size: 16)
+                    StatusGlyph(state: waiting ? "waiting" : s.node_state, size: 16)
                     HStack(spacing: Space.s1) {
                         Text(s.device_name)
                             .font(.system(size: 15, weight: .semibold)).foregroundColor(Palette.ink)
@@ -814,18 +872,29 @@ struct ExpandedWidgetView: View {
                     HStack(spacing: Space.s2) {
                         if waiting {
                             Button(action: onOpenDetail) {
-                                Text(l.t("待放行 \(s.pending_access_count ?? 1)", "\(s.pending_access_count ?? 1) Pending"))
+                                Text(l.t("需放行 \(s.pending_access_count ?? 1)", "\(s.pending_access_count ?? 1) Pending"))
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(Color(hex: 0x1C1304))
                                     .padding(.horizontal, Space.s2)
                                     .frame(height: 20)
                                     .background(Capsule().fill(Palette.warning))
                             }.buttonStyle(.plain)
-                        } else if let ttft = s.inference?.last_ttft_ms {
-                            Text("TTFT \(ttft)ms")
-                                .font(.system(size: 11, weight: .medium, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundColor(Palette.muted)
+                        } else if s.inference?.attention_needed == true {
+                            Button(action: onOpenDetail) {
+                                Text(l.t("模型需关注", "Model Drift"))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(Color(hex: 0x1C1304))
+                                    .padding(.horizontal, Space.s2)
+                                    .frame(height: 20)
+                                    .background(Capsule().fill(Palette.warning))
+                            }.buttonStyle(.plain)
+                        } else {
+                            Text(l.t("无需关注", "All Calm"))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(Color.white.opacity(0.84))
+                                .padding(.horizontal, Space.s2)
+                                .frame(height: 20)
+                                .background(Capsule().fill(Color.white.opacity(0.14)))
                         }
                         Button(action: onOpenDetail) {
                             Image(systemName: "slider.horizontal.3")
@@ -840,7 +909,7 @@ struct ExpandedWidgetView: View {
 
                 Spacer(minLength: Space.s3)
 
-                // Row 2: Task Progress (left) + Peak Waveform (right), 16px separation
+                // Row 2: Task Progress & Occupancy (left) + Discrete Peak History Bars (right)
                 HStack(alignment: .center, spacing: Space.s4) {
                     VStack(alignment: .leading, spacing: Space.s2) {
                         VStack(alignment: .leading, spacing: Space.s1) {
@@ -858,13 +927,11 @@ struct ExpandedWidgetView: View {
                                         .background(Capsule().fill(Palette.primary.opacity(0.20)))
                                 }
                             }
-                            if let pt = s.primary_task {
-                                Text(l.t("步骤 \(pt.step_index)/\(pt.step_total) · \(pt.step_label_zh)", "Step \(pt.step_index)/\(pt.step_total) · \(pt.step_label_en)"))
-                                    .font(.system(size: 12)).foregroundColor(Palette.muted).lineLimit(1)
-                            } else {
-                                Text(l.t("低频静默监控 · 仅凸显负载高峰", "Quiet low-freq monitor · Peaks only"))
-                                    .font(.system(size: 12)).foregroundColor(Palette.muted).lineLimit(1)
-                            }
+                            Text(String(format: l.t("GPU %d%% · 显存 %.1f/%.0fG · %d°C", "GPU %d%% · VRAM %.1f/%.0fG · %d°C"), gpuPct, vramUsed, vramTotal, Int(round(s.current?.temp_c ?? 0))))
+                                .font(.system(size: 11.5, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(Palette.muted)
+                                .lineLimit(1)
                         }
 
                         if let pt = s.primary_task {
@@ -881,26 +948,20 @@ struct ExpandedWidgetView: View {
                     .contentShape(Rectangle())
                     .onTapGesture { onOpenDetail() }
 
-                    // Right Peak Summary + Waveform
+                    // Right Discrete Thermal/Memory Activity Bars (focus on temp & memory peak)
                     VStack(alignment: .trailing, spacing: Space.s1) {
-                        HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
-                            Text(l.t("峰值", "Peak"))
-                                .font(.system(size: 10.5, weight: .medium)).foregroundColor(Palette.muted)
-                            Text(s.peaks?.power_w.map { String(format: "%.0f", $0) } ?? "—")
-                                .font(.system(size: 20, weight: .medium, design: .rounded))
-                                .monospacedDigit().foregroundColor(Palette.ink)
-                            Text("W")
-                                .font(.system(size: 11, weight: .medium)).foregroundColor(Palette.muted)
-                        }
-                        PeakWaveformView(points: s.waveform ?? [])
-                            .frame(width: 88, height: 28)
+                        PeakBarsView(points: s.waveform ?? [])
+                        Text(s.peaks?.temp_c.map { String(format: l.t("高点 %.0f°C · %.1fG", "Peak %.0f°C · %.1fG"), $0, s.peaks?.vram_used_gb ?? vramUsed) } ?? "")
+                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(Palette.muted)
                     }
                     .fixedSize(horizontal: true, vertical: false)
                 }
 
                 Spacer(minLength: Space.s4)
 
-                // Row 3: Concentric Nested Command Input Slot (height 36, radius 12 = 28 - 16)
+                // Row 3: Concentric Nested Command Input Slot (height 36, radius 12 = 32 - 20)
                 HStack(spacing: Space.s2) {
                     Image(systemName: "sparkle")
                         .font(.system(size: 12, weight: .medium)).foregroundColor(Palette.muted)
@@ -919,24 +980,24 @@ struct ExpandedWidgetView: View {
                     }
                     Text(l.t("本地兜底", "Fallback"))
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundColor(Color.white.opacity(0.70))
+                        .foregroundColor(Color.white.opacity(0.74))
                         .padding(.horizontal, Space.s2)
                         .frame(height: 20)
-                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                        .background(Capsule().fill(Color.white.opacity(0.14)))
                     Button(action: { store.submitPrompt() }) {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 20))
-                            .foregroundColor(Color.white.opacity(0.88))
+                            .foregroundColor(Color.white.opacity(0.90))
                     }.buttonStyle(.plain)
                 }
                 .padding(.horizontal, Space.s3)
                 .frame(height: 36)
                 .background(
                     RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
-                        .fill(Color(hex: 0x0B0F18).opacity(0.28))
+                        .fill(Color.white.opacity(0.08))
                         .overlay(
                             RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
+                                .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.9)
                         )
                 )
             }
@@ -954,8 +1015,8 @@ struct DetailDrawerView: View {
         let l = store.l10n
         let s = store.summary
 
-        LiquidGlassShell(width: 388, height: 432, cornerRadius: Radius.drawer, tint: Color(hex: 0x141923).opacity(0.55), useLiveBlur: useLiveBlur) {
-            VStack(alignment: .leading, spacing: Space.s4) {
+        LiquidGlassShell(width: 420, height: 420, cornerRadius: Radius.drawer, tint: Color.clear, useLiveBlur: useLiveBlur) {
+            VStack(alignment: .leading, spacing: Space.s3) {
                 // Header
                 HStack {
                     Text(l.t("RTX Spark · 控制台", "RTX Spark · Control"))
@@ -978,7 +1039,7 @@ struct DetailDrawerView: View {
                 HStack(spacing: Space.s2) {
                     tabBtn(0, l.t("任务与结果", "Tasks"))
                     tabBtn(1, l.t("放行与虚拟屏", "Access"), badge: s.pending_access_count ?? 0)
-                    tabBtn(2, l.t("首字与模型", "TTFT & Models"))
+                    tabBtn(2, l.t("模型基线", "Models"))
                 }
 
                 if let toast = store.toastMessage {
@@ -990,20 +1051,25 @@ struct DetailDrawerView: View {
                         .background(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).fill(Palette.primary.opacity(0.16)))
                 }
 
-                if useLiveBlur {
-                    ScrollView {
+                // Strictly clipped inside the 20px safe padding with exact concentric R=12 (32 - 20 = 12)
+                Group {
+                    if useLiveBlur {
+                        ScrollView {
+                            drawerContent(s, l)
+                        }
+                    } else {
                         drawerContent(s, l)
                     }
-                } else {
-                    drawerContent(s, l)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .clipShape(RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous))
             }
         }
     }
 
     @ViewBuilder
     func drawerContent(_ s: SparkSummary, _ l: L10n) -> some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
+        VStack(alignment: .leading, spacing: Space.s2) {
             if store.activeTab == 0 {
                 tasksSection(s, l)
             } else if store.activeTab == 1 {
@@ -1056,9 +1122,11 @@ struct DetailDrawerView: View {
                         Text(plan.intermediate_command)
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundColor(Palette.primaryBright)
-                            .lineLimit(2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
-                    .padding(Space.s2)
+                    .padding(.horizontal, Space.s2)
+                    .padding(.vertical, Space.s1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).fill(Color.black.opacity(0.24)))
                 }
@@ -1067,7 +1135,8 @@ struct DetailDrawerView: View {
                     pillAction(l.t("停止剩余步骤", "Stop Remaining"), accent: false) { store.cancelActiveTask() }
                 }
             }
-            .padding(Space.s3)
+            .padding(.horizontal, Space.s3)
+            .padding(.vertical, Space.s2)
             .background(slotBg())
 
             ForEach(pt.results ?? []) { item in
@@ -1080,11 +1149,12 @@ struct DetailDrawerView: View {
                             .font(.system(size: 11, design: .monospaced)).foregroundColor(Palette.primaryBright)
                     }
                     Text(l.t(item.match_reason_zh, item.match_reason_en))
-                        .font(.system(size: 11.5)).foregroundColor(Palette.muted)
+                        .font(.system(size: 11.5)).foregroundColor(Palette.muted).lineLimit(1)
                     Text(item.path)
                         .font(.system(size: 10.5, design: .monospaced)).foregroundColor(Palette.disabled).lineLimit(1).truncationMode(.middle)
                 }
-                .padding(Space.s3)
+                .padding(.horizontal, Space.s3)
+                .padding(.vertical, Space.s2)
                 .background(slotBg())
             }
         } else {
@@ -1164,18 +1234,30 @@ struct DetailDrawerView: View {
     @ViewBuilder
     func ttftAndModelsSection(_ s: SparkSummary, _ l: L10n) -> some View {
         if let inf = s.inference {
+            let modeLabel = (inf.selection_mode ?? "auto") == "auto"
+                ? l.t("智能体自动选模", "Agent Auto")
+                : l.t("人工指定", "Manual")
             VStack(alignment: .leading, spacing: Space.s2) {
                 HStack {
-                    Text(l.t("首字延迟与显存诊断", "TTFT & VRAM Diagnostics"))
-                        .font(.system(size: 13.5, weight: .semibold)).foregroundColor(Palette.ink)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(inf.selected_model ?? l.t("未选定模型", "No Model"))
+                            .font(.system(size: 13.5, weight: .semibold)).foregroundColor(Palette.ink)
+                        Text("\(modeLabel) · \(l.t("累计 \(inf.run_count ?? 0) 次基线", "\(inf.run_count ?? 0) baseline runs"))")
+                            .font(.system(size: 11)).foregroundColor(Palette.muted)
+                    }
                     Spacer()
-                    pillAction(store.probingTTFT ? l.t("检测中…", "Probing…") : l.t("按需首字检测", "Probe TTFT"), accent: true) {
-                        store.probeTTFT()
+                    HStack(spacing: Space.s1) {
+                        pillAction(l.t("自动选模", "Auto"), accent: false) {
+                            store.selectMonitoredModel(mode: "auto")
+                        }
+                        pillAction(store.probingTTFT ? l.t("检测中…", "Probing…") : l.t("测一次对比", "Run Check"), accent: true) {
+                            store.probeTTFT()
+                        }
                     }
                 }
                 Text(l.t(inf.diagnosis_zh, inf.diagnosis_en))
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundColor(inf.vram_spill_detected ? Palette.warning : Palette.primaryBright)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor((inf.attention_needed ?? false) ? Palette.warning : Palette.primaryBright)
                 Text(l.t(inf.recommendation_zh, inf.recommendation_en))
                     .font(.system(size: 11.5)).foregroundColor(Palette.muted)
             }
@@ -1183,31 +1265,48 @@ struct DetailDrawerView: View {
             .background(slotBg())
         }
 
-        // Read-only Model Inventory
+        // Read-only Model Inventory with 1-click Manual Monitor Selector
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text(l.t("Windows 模型只读清单", "Windows Models (Read-Only)"))
+            Text(l.t("已安装模型（点击可指定监测）", "Installed Models (Click to Monitor)"))
                 .font(.system(size: 12.5, weight: .semibold)).foregroundColor(Palette.ink)
             ForEach(store.inventory.windows) { m in
-                HStack {
+                let isSelected = store.summary.inference?.selected_model == m.name
+                HStack(spacing: Space.s2) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(m.name).font(.system(size: 12, weight: .medium)).foregroundColor(Palette.ink)
-                        Text(m.location).font(.system(size: 10.5, design: .monospaced)).foregroundColor(Palette.disabled).lineLimit(1)
+                        Text("Windows · \(m.location)").font(.system(size: 10.5, design: .monospaced)).foregroundColor(Palette.disabled).lineLimit(1)
                     }
                     Spacer()
                     Text(m.size_gb.map { String(format: "%.1fG", $0) } ?? "—")
                         .font(.system(size: 11.5, design: .rounded)).monospacedDigit().foregroundColor(Palette.muted)
+                    Button(action: { store.selectMonitoredModel(mode: "manual", model: m.name) }) {
+                        Text(isSelected ? l.t("监测中", "Active") : l.t("监测", "Pick"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(isSelected ? Color(hex: 0x0B1220) : Palette.ink)
+                            .padding(.horizontal, Space.s2).frame(height: 20)
+                            .background(Capsule().fill(isSelected ? Palette.primary : Color.white.opacity(0.14)))
+                    }.buttonStyle(.plain)
                 }
             }
             if !store.inventory.wsl.isEmpty {
                 Divider().overlay(Color.white.opacity(0.12))
-                Text(l.t("WSL 模型只读清单", "WSL Models (Read-Only)"))
-                    .font(.system(size: 12.5, weight: .semibold)).foregroundColor(Palette.ink)
                 ForEach(store.inventory.wsl) { m in
-                    HStack {
-                        Text(m.name).font(.system(size: 12, weight: .medium)).foregroundColor(Palette.ink)
+                    let isSelected = store.summary.inference?.selected_model == m.name
+                    HStack(spacing: Space.s2) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(m.name).font(.system(size: 12, weight: .medium)).foregroundColor(Palette.ink)
+                            Text("WSL · \(m.location)").font(.system(size: 10.5, design: .monospaced)).foregroundColor(Palette.disabled).lineLimit(1)
+                        }
                         Spacer()
                         Text(m.size_gb.map { String(format: "%.1fG", $0) } ?? "—")
                             .font(.system(size: 11.5, design: .rounded)).monospacedDigit().foregroundColor(Palette.muted)
+                        Button(action: { store.selectMonitoredModel(mode: "manual", model: m.name) }) {
+                            Text(isSelected ? l.t("监测中", "Active") : l.t("监测", "Pick"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(isSelected ? Color(hex: 0x0B1220) : Palette.ink)
+                                .padding(.horizontal, Space.s2).frame(height: 20)
+                                .background(Capsule().fill(isSelected ? Palette.primary : Color.white.opacity(0.14)))
+                        }.buttonStyle(.plain)
                     }
                 }
             }
@@ -1218,8 +1317,8 @@ struct DetailDrawerView: View {
 
     func slotBg() -> some View {
         RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
-            .fill(Color(hex: 0x0B0F18).opacity(0.32))
-            .overlay(RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+            .fill(Color.white.opacity(0.07))
+            .overlay(RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous).strokeBorder(Color.white.opacity(0.22), lineWidth: 0.9))
     }
 
     func pillAction(_ title: String, accent: Bool, action: @escaping () -> Void) -> some View {
@@ -1310,7 +1409,7 @@ class AppController: NSObject, NSApplicationDelegate {
             p.isVisible ? p.orderOut(nil) : p.orderFrontRegardless()
             return
         }
-        let p = makePanel(id: "compact", size: NSSize(width: 216, height: 216), offsetY: 20, root:
+        let p = makePanel(id: "compact", size: NSSize(width: 232, height: 232), offsetY: 20, root:
             CompactWidgetView(store: store, onOpenDetail: { [weak self] in self?.toggleDetail() }, onMenu: { [weak self] in self?.openMenu() })
                 .padding(16)
         )
@@ -1323,7 +1422,7 @@ class AppController: NSObject, NSApplicationDelegate {
             p.isVisible ? p.orderOut(nil) : p.orderFrontRegardless()
             return
         }
-        let p = makePanel(id: "expanded", size: NSSize(width: 420, height: 216), offsetY: 20, root:
+        let p = makePanel(id: "expanded", size: NSSize(width: 452, height: 232), offsetY: 20, root:
             ExpandedWidgetView(store: store, onOpenDetail: { [weak self] in self?.toggleDetail() }, onMenu: { [weak self] in self?.openMenu() })
                 .padding(16)
         )
@@ -1336,7 +1435,7 @@ class AppController: NSObject, NSApplicationDelegate {
             p.isVisible ? p.orderOut(nil) : p.orderFrontRegardless()
             return
         }
-        let p = makePanel(id: "detail", size: NSSize(width: 420, height: 464), offsetY: 248, root:
+        let p = makePanel(id: "detail", size: NSSize(width: 452, height: 452), offsetY: 264, root:
             DetailDrawerView(store: store, onClose: { [weak self] in self?.detailPanel?.orderOut(nil) })
                 .padding(16)
         )
@@ -1468,7 +1567,7 @@ func renderBilingualShowcase(to dir: String) {
                                 version: demo.version, device_name: demo.device_name, demo_mode: true,
                                 node_state: "idle", headline_zh: "空闲待命", headline_en: "Idle & ready",
                                 sample_interval_sec: 30, sampled_at: "14:46",
-                                current: CurrentSample(hhmm: "14:46", power_w: 18, temp_c: 36, gpu_util: 2, vram_used_gb: 1.2, vram_total_gb: 128, is_peak: false),
+                                current: CurrentSample(hhmm: "14:46", power_w: 1.1, temp_c: 29, gpu_util: 1, vram_used_gb: 0.9, vram_total_gb: 48, is_peak: false),
                                 peaks: demo.peaks, waveform: demo.waveform, primary_task: nil,
                                 running_task_count: 0, pending_access_count: 0, pending_access: [], active_access: [],
                                 virtual_desktop: demo.virtual_desktop, inference: demo.inference
@@ -1483,7 +1582,7 @@ func renderBilingualShowcase(to dir: String) {
             }
             .padding(Space.s6)
         }
-        .frame(width: 868, height: 480)
+        .frame(width: 908, height: 468)
 
         let renderer = ImageRenderer(content: showcase)
         renderer.scale = 2.0

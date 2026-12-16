@@ -99,9 +99,9 @@ spacing:
 rounded:
   segment: 4px      # 分段进度条圆角
   chip: 8px         # 轻量状态标签与菜单项高亮
-  nested-slot: 12px # 嵌套在 16 px padding 卡片内的输入框（28 - 16 = 12）
-  drawer: 20px      # 按需展开的详情面板
-  widget: 28px      # 1:1 与 2:1 毛玻璃小组件外圆角（对齐系统天气小组件）
+  nested-slot: 12px # 嵌套在 20 px padding 卡片内的输入框（32 - 20 = 12）
+  drawer: 32px      # 按需展开的详情面板（与外卡同圆角）
+  widget: 32px      # 1:1 与 2:1 Liquid Glass 小组件外圆角（配 20 px 内边距确保边角留白充裕）
   pill: 9999px      # 胶囊按钮与状态点
 
 shadows:
@@ -110,16 +110,16 @@ shadows:
 
 components:
   widget-small:
-    width: 184px
-    height: 184px
-    padding: "{spacing.space-4}"
+    width: 200px
+    height: 200px
+    padding: "{spacing.space-5}"
     rounded: "{rounded.widget}"
     backgroundColor: "{colors.glass-base}"
     shadow: "{shadows.elev-widget}"
   widget-medium:
-    width: 388px   # 184 * 2 + 20，与两张小卡严格网格对齐
-    height: 184px
-    padding: "{spacing.space-4}"
+    width: 420px   # 200 * 2 + 20，与两张小卡严格网格对齐
+    height: 200px
+    padding: "{spacing.space-5}"
     rounded: "{rounded.widget}"
     backgroundColor: "{colors.glass-base}"
     shadow: "{shadows.elev-widget}"
@@ -155,9 +155,9 @@ RTX Spark 界面面向常驻桌面与未来手机小组件，采用低打扰的�
 | 接近性（并列） | 同层并列项之间的区分 | `{spacing.space-3}`（12 px） | 底部并排双指标之间（`温度 67°` 与 `显存 14G`）、顶栏与主内容区之间、输入槽左右内边距 |
 | 共同区域（嵌套边界） | 卡片内边距与跨区块分隔 | `{spacing.space-4}`（16 px） | `widget-small` / `widget-medium` 的外框 padding、任务主体区与底部输入槽之间 |
 | 外部隔离（嵌套法则） | 独立卡片之间的间隙 | `{spacing.space-5}`（20 px） | 多张 1:1 / 2:1 小组件并排时的间距；必须大于卡片内部 `{spacing.space-4}`（16 px），确保每张卡一眼独立 |
-| 同心圆角（连续性） | 外框与内嵌槽的曲率协调 | `{rounded.widget}` → `{rounded.nested-slot}` | 外框 `28 px` 减去内边距 `16 px` 等于内嵌输入槽 `12 px`，消除嵌套边角挤碰感 |
+| 同心圆角（连续性） | 外框与内嵌槽的曲率协调 | `{rounded.widget}` → `{rounded.nested-slot}` | 外框 `32 px` 减去内边距 `20 px` 等于内嵌输入槽 `12 px`，确保大圆角边角充裕不挤碰 |
 
-网格尺寸关系：`widget-medium` 宽度固定为 `388 px`（`184 × 2 + 20`），在桌面和手机屏幕上与两张 `widget-small`（`184 × 184`）严格对齐。
+网格尺寸关系：`widget-medium` 宽度固定为 `420 px`（`200 × 2 + 20`），在桌面和手机屏幕上与两张 `widget-small`（`200 × 200`）严格对齐。
 
 ## Colors
 

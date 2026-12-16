@@ -156,10 +156,24 @@ class TestSparkDaemon(unittest.TestCase):
         _, cfg = self._req("/v1/inference/config", "POST", {"auto_probe_enabled": False})
         self.assertFalse(cfg["auto_probe_enabled"])
 
+        # Agent auto-selection picks primary installed model (qwen4)
+        _, auto_sel = self._req("/v1/inference/select-model", "POST", {"mode": "auto"})
+        self.assertEqual(auto_sel["selection_mode"], "auto")
+        self.assertEqual(auto_sel["selected_model"], "qwen4:14b-q4_K_M")
+        self.assertTrue(auto_sel["within_baseline"])
+        self.assertFalse(auto_sel["attention_needed"])
+
+        # Probe records a run and evaluates against historical baseline mean
         _, probe = self._req("/v1/inference/probe", "POST", {})
-        self.assertEqual(probe["status"], "healthy")
-        self.assertIsNotNone(probe["last_ttft_ms"])
-        self.assertIsNotNone(probe["last_tokens_per_sec"])
+        self.assertEqual(probe["status"], "within_baseline")
+        self.assertGreaterEqual(probe["run_count"], 3)
+        self.assertIsNotNone(probe["baseline_mean_ttft_ms"])
+        self.assertFalse(probe["attention_needed"])
+
+        # Manual model pick from installed inventory works
+        _, man_sel = self._req("/v1/inference/select-model", "POST", {"mode": "manual", "model": "deepseek-r1:32b-q4"})
+        self.assertEqual(man_sel["selection_mode"], "manual")
+        self.assertEqual(man_sel["selected_model"], "deepseek-r1:32b-q4")
 
     def test_mobile_pwa_and_manifest(self) -> None:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

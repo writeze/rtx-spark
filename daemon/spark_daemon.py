@@ -195,24 +195,36 @@ class SparkState:
             "checked_at": utc_now_iso(),
         }
 
-        # Token / TTFT inference diagnostics (passive by default, probe on demand)
+        # Token / TTFT per-model baseline & drift diagnostics
         self.inference: dict[str, Any] = {
             "auto_probe_enabled": cfg.auto_probe_enabled,
             "probe_interval_min": 10,
             "backend": "ollama",
             "endpoint": cfg.ollama_url,
+            "selection_mode": "auto",  # auto (agent picks from installed models) | manual
+            "selected_model": None,
             "loaded_models": [],
             "vram_spill_detected": False,
             "last_ttft_ms": None,
             "last_tokens_per_sec": None,
+            "prev_ttft_ms": None,
+            "prev_tokens_per_sec": None,
+            "baseline_mean_ttft_ms": None,
+            "baseline_mean_tps": None,
+            "delta_ttft_pct": None,
+            "delta_tps_pct": None,
+            "within_baseline": True,
+            "attention_needed": False,
+            "run_count": 0,
             "last_probe_at": None,
             "last_probe_mode": "passive",
-            "status": "idle_unprobed",
-            "diagnosis_zh": "未开启自动 Token 探测（按需检测，零额外显存占用）",
-            "diagnosis_en": "Auto token probe off (on-demand only, zero extra VRAM)",
-            "recommendation_zh": "需要确认首字延迟或显存溢出时，点击一次“首字检测”即可。",
-            "recommendation_en": "Run an on-demand TTFT probe whenever latency feels slow.",
+            "status": "within_baseline",
+            "diagnosis_zh": "数值在均值范围内，无需关注（按需检测）",
+            "diagnosis_en": "Within baseline range — no action needed",
+            "recommendation_zh": "可由智能体从已安装模型自动选定目标，或在模型清单中手动指定。",
+            "recommendation_en": "Agent auto-selects from installed models, or pick one manually in Models.",
         }
+        self.model_runs: dict[str, list[dict[str, Any]]] = {}
 
         # Access gate policy (ToDesk controlled pass-through)
         self.access_policy: dict[str, Any] = {
@@ -262,6 +274,18 @@ class SparkState:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS model_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    model_name TEXT NOT NULL,
+                    ttft_ms INTEGER NOT NULL,
+                    tokens_per_sec REAL NOT NULL,
+                    vram_gb REAL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
             conn.commit()
 
     def _load_persisted_state(self) -> None:
@@ -273,6 +297,121 @@ class SparkState:
                     self.client_req_index[row[1]] = row[0]
             for row in conn.execute("SELECT id, payload FROM access_requests"):
                 self.access_requests[row[0]] = json.loads(row[1])
+            for row in conn.execute("SELECT model_name, ttft_ms, tokens_per_sec, vram_gb, created_at FROM model_runs ORDER BY id ASC"):
+                self.model_runs.setdefault(row[0], []).append(
+                    {"ttft_ms": row[1], "tokens_per_sec": row[2], "vram_gb": row[3], "created_at": row[4]}
+                )
+
+    def _record_model_run(self, model_name: str, ttft_ms: int, tps: float, vram_gb: float | None = None) -> dict[str, Any]:
+        ts = utc_now_iso()
+        entry = {"ttft_ms": int(ttft_ms), "tokens_per_sec": round(float(tps), 1), "vram_gb": vram_gb, "created_at": ts}
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO model_runs (model_name, ttft_ms, tokens_per_sec, vram_gb, created_at) VALUES (?, ?, ?, ?, ?)",
+                (model_name, entry["ttft_ms"], entry["tokens_per_sec"], vram_gb, ts),
+            )
+            conn.commit()
+        runs = self.model_runs.setdefault(model_name, [])
+        runs.append(entry)
+        self.model_runs[model_name] = runs[-30:]
+        return self._evaluate_model_baseline(model_name)
+
+    def _evaluate_model_baseline(self, model_name: str) -> dict[str, Any]:
+        runs = self.model_runs.get(model_name, [])
+        if not runs:
+            return {
+                "selected_model": model_name,
+                "run_count": 0,
+                "within_baseline": True,
+                "attention_needed": False,
+                "status": "idle_unprobed",
+                "diagnosis_zh": f"{model_name} 尚未建立基线，点一次检测即可记录首轮基准",
+                "diagnosis_en": f"{model_name} has no baseline yet; run one probe to record baseline",
+            }
+        latest = runs[-1]
+        prev = runs[-2] if len(runs) >= 2 else None
+        hist = runs[:-1] if len(runs) >= 2 else runs
+        mean_ttft = round(sum(r["ttft_ms"] for r in hist) / len(hist))
+        mean_tps = round(sum(r["tokens_per_sec"] for r in hist) / len(hist), 1)
+        delta_ttft_pct = round(((latest["ttft_ms"] - mean_ttft) / max(1, mean_ttft)) * 100, 1)
+        delta_tps_pct = round(((latest["tokens_per_sec"] - mean_tps) / max(0.1, mean_tps)) * 100, 1)
+
+        spill = self.inference.get("vram_spill_detected", False)
+        if spill:
+            within, attention, status = False, True, "vram_spill"
+            dz = f"{model_name} · 显存溢出（首字 {latest['ttft_ms']} ms，均值 {mean_ttft} ms）"
+            de = f"{model_name} · VRAM spill (TTFT {latest['ttft_ms']} ms vs avg {mean_ttft} ms)"
+            rz = "建议换用较小量化版本或清理外部显存占用。"
+            re_msg = "Switch to smaller quantization or free VRAM."
+        elif delta_ttft_pct > 20.0 or delta_tps_pct < -18.0:
+            within, attention, status = False, True, "drift_degraded"
+            dz = f"{model_name} · 偏离均值（首字 {latest['ttft_ms']} ms / {delta_ttft_pct:+.0f}%，需关注）"
+            de = f"{model_name} · Drift alert (TTFT {latest['ttft_ms']} ms / {delta_ttft_pct:+.0f}%)"
+            rz = "较历史均值明显变慢，请核查显存碎片、并发排队或调优参数回退。"
+            re_msg = "Slower than baseline; inspect VRAM contention or recent tuning changes."
+        elif delta_ttft_pct < -15.0 or delta_tps_pct > 15.0:
+            within, attention, status = True, False, "tuned_improved"
+            dz = f"{model_name} · 调优见效（首字 {latest['ttft_ms']} ms / {delta_ttft_pct:+.0f}%，{latest['tokens_per_sec']} tok/s）"
+            de = f"{model_name} · Tuning improved (TTFT {latest['ttft_ms']} ms / {delta_ttft_pct:+.0f}%, {latest['tokens_per_sec']} tok/s)"
+            rz = "相对历史均值表现更好，当前配置稳定，无需干预。"
+            re_msg = "Faster than baseline; current tuning is healthy."
+        else:
+            within, attention, status = True, False, "within_baseline"
+            dz = f"{model_name} · 在均值范围内，无需关注（首字 {latest['ttft_ms']} ms ≈ 均值 {mean_ttft} ms · {latest['tokens_per_sec']} tok/s）"
+            de = f"{model_name} · Within baseline, no action needed (TTFT {latest['ttft_ms']} ms ≈ avg {mean_ttft} ms · {latest['tokens_per_sec']} tok/s)"
+            rz = "本次与上次运行波动在正常范围内，保持静默即可。"
+            re_msg = "Run-to-run variance is within normal band."
+
+        return {
+            "selected_model": model_name,
+            "last_ttft_ms": latest["ttft_ms"],
+            "last_tokens_per_sec": latest["tokens_per_sec"],
+            "prev_ttft_ms": prev["ttft_ms"] if prev else None,
+            "prev_tokens_per_sec": prev["tokens_per_sec"] if prev else None,
+            "baseline_mean_ttft_ms": mean_ttft,
+            "baseline_mean_tps": mean_tps,
+            "delta_ttft_pct": delta_ttft_pct,
+            "delta_tps_pct": delta_tps_pct,
+            "within_baseline": within,
+            "attention_needed": attention,
+            "run_count": len(runs),
+            "status": status,
+            "diagnosis_zh": dz,
+            "diagnosis_en": de,
+            "recommendation_zh": rz,
+            "recommendation_en": re_msg,
+        }
+
+    def resolve_target_model(self) -> str:
+        """Auto agent selects loaded model or primary installed model; manual honors user pick."""
+        with self.lock:
+            if self.inference.get("selection_mode") == "manual" and self.inference.get("selected_model"):
+                return str(self.inference["selected_model"])
+            loaded = self.inference.get("loaded_models") or []
+            if loaded:
+                return str(loaded[0]["name"])
+        inv = self.get_inventory()
+        all_models = (inv.get("windows") or []) + (inv.get("wsl") or [])
+        # Prefer loaded LLM, then qwen/deepseek/llama family
+        for m in all_models:
+            if m.get("state") == "loaded":
+                return str(m["name"])
+        for m in all_models:
+            low = str(m.get("name", "")).lower()
+            if any(k in low for k in ("qwen", "deepseek", "llama", "gemma")):
+                return str(m["name"])
+        return self.cfg.local_model
+
+    def select_monitored_model(self, mode: str, model_name: str | None = None) -> dict[str, Any]:
+        with self.lock:
+            self.inference["selection_mode"] = "manual" if mode == "manual" and model_name else "auto"
+            target = model_name if self.inference["selection_mode"] == "manual" else self.resolve_target_model()
+            self.inference["selected_model"] = target
+            eval_res = self._evaluate_model_baseline(target)
+            self.inference.update(eval_res)
+            snap = dict(self.inference)
+        self.broker.publish("inference_model_selected", snap)
+        return snap
 
     def _save_task(self, task: dict[str, Any]) -> None:
         with self._conn() as conn:
@@ -348,31 +487,31 @@ class SparkState:
                     "temp_c": temp,
                     "gpu_util": float(gpu),
                     "vram_used_gb": vram,
-                    "vram_total_gb": 128.0,
+                    "vram_total_gb": 48.0,
                     "is_peak": is_peak,
                 }
             )
 
+        if "qwen4:14b-q4_K_M" not in self.model_runs:
+            self._record_model_run("qwen4:14b-q4_K_M", ttft_ms=192, tps=66.8, vram_gb=9.6)
+            self._record_model_run("qwen4:14b-q4_K_M", ttft_ms=184, tps=68.4, vram_gb=9.6)
+
+        eval_demo = self._evaluate_model_baseline("qwen4:14b-q4_K_M")
         self.inference.update(
             {
+                "selection_mode": "auto",
                 "loaded_models": [
                     {
-                        "name": "qwen2.5:14b-q4_K_M",
+                        "name": "qwen4:14b-q4_K_M",
                         "vram_gb": 9.6,
                         "ram_gb": 0.0,
                         "vram_ratio": 1.0,
                         "state": "warm",
                     }
                 ],
-                "last_ttft_ms": 184,
-                "last_tokens_per_sec": 68.4,
                 "last_probe_at": utc_now_iso(),
                 "last_probe_mode": "on_demand",
-                "status": "healthy",
-                "diagnosis_zh": "首字 184 ms · 68.4 tok/s · 全量驻留显存（无溢出）",
-                "diagnosis_en": "TTFT 184 ms · 68.4 tok/s · 100% VRAM resident (no spill)",
-                "recommendation_zh": "推理链路健康；按需检测模式已开启，平时不额外消耗 Token。",
-                "recommendation_en": "Inference healthy; on-demand probe mode avoids idle token burn.",
+                **eval_demo,
             }
         )
 
@@ -507,7 +646,7 @@ class SparkState:
             "temp_c": temp,
             "gpu_util": gpu,
             "vram_used_gb": vram,
-            "vram_total_gb": 128.0,
+            "vram_total_gb": 48.0,
             "is_peak": w >= self.cfg.peak_power_threshold_w,
         }
 
@@ -669,23 +808,20 @@ class SparkState:
     # On-Demand Token / TTFT Probe
     # ------------------------------------------------------------------
     def run_inference_probe(self, model_override: str | None = None) -> dict[str, Any]:
+        target_model = model_override or self.resolve_target_model()
         if self.cfg.demo:
-            time.sleep(0.15)
-            ttft_ms = 168
-            tps = 71.2
+            time.sleep(0.12)
+            # Slight realistic run-to-run variation around baseline
+            ttft_ms = 178
+            tps = 70.4
             with self.lock:
+                self.inference["vram_spill_detected"] = False
+                eval_res = self._record_model_run(target_model, ttft_ms=ttft_ms, tps=tps, vram_gb=9.6)
                 self.inference.update(
                     {
-                        "last_ttft_ms": ttft_ms,
-                        "last_tokens_per_sec": tps,
                         "last_probe_at": utc_now_iso(),
                         "last_probe_mode": "on_demand",
-                        "vram_spill_detected": False,
-                        "status": "healthy",
-                        "diagnosis_zh": f"首字 {ttft_ms} ms · {tps} tok/s · 全量驻留显存（无溢出）",
-                        "diagnosis_en": f"TTFT {ttft_ms} ms · {tps} tok/s · 100% VRAM resident (no spill)",
-                        "recommendation_zh": "推理响应正常，无需常驻调度大模型。",
-                        "recommendation_en": "Inference responsive; no always-on local scheduler needed.",
+                        **eval_res,
                     }
                 )
                 result = dict(self.inference)
@@ -694,11 +830,7 @@ class SparkState:
 
         # Real minimal 8-token streaming probe against local Ollama
         self._refresh_passive_inference_real()
-        model = model_override or (
-            self.inference["loaded_models"][0]["name"]
-            if self.inference["loaded_models"]
-            else self.cfg.local_model
-        )
+        model = target_model
         t0 = time.perf_counter()
         ttft_ms = None
         token_count = 0
@@ -736,37 +868,12 @@ class SparkState:
             tps = tps if "tps" in locals() and tps is not None else (round(token_count / max(0.05, (elapsed_ms - ttft_ms) / 1000.0), 1))
 
             with self.lock:
-                spill = self.inference.get("vram_spill_detected", False)
-                if spill:
-                    status = "vram_spill"
-                    dz = f"首字 {ttft_ms} ms · {tps} tok/s · 检测到显存溢出到内存"
-                    de = f"TTFT {ttft_ms} ms · {tps} tok/s · VRAM spill detected"
-                    rz = "模型已部分落入系统内存，建议切换较小量化或清理显存。"
-                    re_msg = "Model spilled to RAM; switch to smaller quantization or free VRAM."
-                elif ttft_ms > 1500:
-                    status = "slow_ttft"
-                    dz = f"首字偏慢 {ttft_ms} ms · {tps} tok/s（可能冷加载或并发排队）"
-                    de = f"Slow TTFT {ttft_ms} ms · {tps} tok/s (cold load or queue contention)"
-                    rz = "若刚切换模型属正常冷启动；若持续偏慢请核查是否有外部任务占满 GPU。"
-                    re_msg = "Normal after model switch; if persistent, check external GPU contention."
-                else:
-                    status = "healthy"
-                    dz = f"首字 {ttft_ms} ms · {tps} tok/s · 响应健康"
-                    de = f"TTFT {ttft_ms} ms · {tps} tok/s · Healthy"
-                    rz = "模型推理状态正常。"
-                    re_msg = "Model inference is healthy."
-
+                eval_res = self._record_model_run(model, ttft_ms=ttft_ms, tps=tps)
                 self.inference.update(
                     {
-                        "last_ttft_ms": ttft_ms,
-                        "last_tokens_per_sec": tps,
                         "last_probe_at": utc_now_iso(),
                         "last_probe_mode": "on_demand",
-                        "status": status,
-                        "diagnosis_zh": dz,
-                        "diagnosis_en": de,
-                        "recommendation_zh": rz,
-                        "recommendation_en": re_msg,
+                        **eval_res,
                     }
                 )
                 result = dict(self.inference)
@@ -1434,9 +1541,9 @@ class SparkState:
                 "checked_at": utc_now_iso(),
                 "windows": [
                     {
-                        "name": "qwen2.5:14b-q4_K_M",
+                        "name": "qwen4:14b-q4_K_M",
                         "location": "C:\\Users\\Spark\\.ollama\\models",
-                        "size_gb": 9.0,
+                        "size_gb": 9.6,
                         "quant": "Q4_K_M",
                         "state": "loaded",
                     },
@@ -1826,6 +1933,13 @@ def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/v1/inference/probe":
                 res = state.run_inference_probe(model_override=body.get("model"))
+                self._send_json(200, res)
+                return
+
+            if path == "/v1/inference/select-model":
+                mode = str(body.get("mode") or "auto")
+                model_name = body.get("model")
+                res = state.select_monitored_model(mode=mode, model_name=str(model_name) if model_name else None)
                 self._send_json(200, res)
                 return
 
