@@ -18,11 +18,19 @@
   <img src="assets/screenshots/rtx-spark-liquid-glass-en.png" alt="RTX Spark macOS Liquid Glass UI (English)" width="860" />
 </p>
 
-## Why RTX Spark?
+## What This Project Is & Why It Exists
 
-Running a headless desktop GPU workstation (such as an **RTX Spark / ASUS ProArt GR1X**) should not require keeping remote desktop open, babysitting SSH terminals, or watching noisy second-by-second power charts.
+**RTX Spark** turns a headless GPU workstation (no physical monitor attached) into a quiet, glanceable, controllable compute companion on macOS and mobile — designed to **form clear work progress while minimizing attention fragmentation**.
 
-RTX Spark turns workstation oversight into a **calm, Weather-widget-style Liquid Glass companion** that respects your attention:
+1. **What you get first:** A native macOS **Liquid Glass** desktop widget (built with real macOS 26+ `.glassEffect(.clear)` and strict 4 px Gestalt concentric geometry) paired with a zero-dependency Python control daemon on your RTX machine and a mobile Liquid Glass PWA.
+2. **How it helps day-to-day:**
+   - **Headless / Screen-Off Clarity at a Glance:** Focuses on **VRAM occupancy, temperature, and headless state** (`Active` vs `Standby` vs `Action`) rather than noisy second-by-second wattage twitching.
+   - **Natural Language → Auditable SSH/CLI Command → Execution:** Speak or type your goal in plain language; RTX Spark builds a transparent intermediate command plan (`POST /v1/plan`) and delegates local space-saving search/execution (e.g., **Qwen4** local index & caption lookup with zero extra cache bloat) without requiring an always-on scheduler LLM.
+   - **Per-Model Baseline & Drift Tracking:** Tracks each installed model (e.g., `qwen4:14b-q4_K_M`) across runs — automatically picked by the agent or chosen manually from the installed model list — staying silent when within baseline and flagging tuning gains or regressions.
+   - **ToDesk Access Gate & One-Click Virtual Desktop Screenshot:** Approve collaborator ToDesk access with an auto-expiring TTL (or auto-approve whitelisted devices with notification), and snap the headless virtual desktop screen back to macOS or iPhone in one tap.
+3. **Privacy & Security First:** Zero external telemetry, zero hardcoded SSH keys/hosts/IPs, LAN or private Tailscale binding with Bearer token enforcement, and allowlisted execution only.
+
+### Feature Highlights
 
 - **Peak-First, Not Noisy Real-Time:** Polls calmly at 30–60s intervals and highlights **rolling-window peaks** (`Peak 138W · Max 76°`) and significant compute bursts instead of twitching every second.
 - **Deterministic Supervision, Zero Always-On Local Scheduler LLM:** Monitoring, peak aggregation, task queues, virtual desktop detection, and access approvals run in a lightweight, zero-dependency Python daemon. Natural language commands use a **3-tier fallback**:

@@ -32,13 +32,13 @@ extension Color {
 
 enum Palette {
     static let primary = Color(hex: 0x5AC8FA)
-    static let primaryBright = Color(hex: 0x7DD3FC)
+    static let primaryBright = Color(hex: 0xA5ECFF) // High-contrast cyan over bright/warm Liquid Glass
     static let warning = Color(hex: 0xFBBF24)
     static let error = Color(hex: 0xF87171)
-    static let ink = Color.white.opacity(0.94)
-    static let body = Color.white.opacity(0.84)
-    static let muted = Color.white.opacity(0.62)
-    static let disabled = Color.white.opacity(0.36)
+    static let ink = Color.white.opacity(0.98)
+    static let body = Color.white.opacity(0.92)
+    static let muted = Color.white.opacity(0.78)
+    static let disabled = Color.white.opacity(0.56)
 }
 
 // MARK: - Bilingual Localization (ZH / EN)
@@ -221,8 +221,8 @@ extension SparkSummary {
             device_name: "RTX Spark",
             demo_mode: true,
             node_state: "running",
-            headline_zh: "找白色机器人举手片段",
-            headline_en: "Find white robot waving clip",
+            headline_zh: "定位本地视频片段",
+            headline_en: "Locate local video clips",
             sample_interval_sec: 30,
             sampled_at: "14:46",
             current: CurrentSample(hhmm: "14:46", power_w: 74.4, temp_c: 67, gpu_util: 96, vram_used_gb: 14.2, vram_total_gb: 48, is_peak: false),
@@ -230,40 +230,40 @@ extension SparkSummary {
             waveform: wf,
             primary_task: ManagedTask(
                 id: "tsk_demo01",
-                title_zh: "找白色机器人举手片段",
-                title_en: "Find white robot waving clip",
+                title_zh: "定位本地视频片段",
+                title_en: "Locate local video clips",
                 status: "running",
-                parser_tier: "rule_template",
+                parser_tier: "local_llm_fallback",
                 command_plan: CommandPlan(
-                    natural_language: "帮我找上个月那段有白色机器人的 OpenAI 视频",
-                    parser_tier: "rule_template",
-                    intermediate_command: "ssh rtx-spark \"spark-exec media-search --range 2026-11 --query \\\"白色机器人 举手\\\"\"",
+                    natural_language: "用 Qwen4 按本地索引和字幕定位 11 月演讲视频片段",
+                    parser_tier: "local_llm_fallback",
+                    intermediate_command: "ssh rtx-spark \"spark-exec local-find --model qwen4 --mode index-only\"",
                     risk_level: "read_only"
                 ),
                 step_index: 3,
                 step_total: 5,
-                step_label_zh: "画面匹配中 · 1 个目录离线",
-                step_label_en: "Matching frames · 1 folder offline",
+                step_label_zh: "Qwen4 查索引与字幕 · 零额外缓存",
+                step_label_en: "Qwen4 local index · zero extra cache",
                 results: [
                     TaskResultItem(
                         id: "res_01",
-                        filename: "A014_C022_1114_RAW.MOV",
-                        path: "D:\\Media\\2026-11\\OpenAI_Demo\\A014_C022_1114_RAW.MOV",
+                        filename: "A014_C022_Keynote_RAW.MOV",
+                        path: "D:\\Media\\2026-11\\Keynote\\A014_C022_Keynote_RAW.MOV",
                         timecode: "00:01:14 - 00:01:24",
                         confidence: 0.94,
                         is_camera_original: true,
-                        match_reason_zh: "画面确认：白色人形机器人抬手（原始环境声）",
-                        match_reason_en: "Visual match: white robot raising hand (raw audio)"
+                        match_reason_zh: "Qwen4 命中索引与字幕（相机原片 · 原始环境声）",
+                        match_reason_en: "Qwen4 matched index & captions (camera original)"
                     ),
                     TaskResultItem(
                         id: "res_02",
-                        filename: "OpenAI_Robot_Cut_v3_Subtitled.mp4",
-                        path: "D:\\Exports\\2026-11\\OpenAI_Robot_Cut_v3_Subtitled.mp4",
+                        filename: "Keynote_Cut_v3_Subtitled.mp4",
+                        path: "D:\\Exports\\2026-11\\Keynote_Cut_v3_Subtitled.mp4",
                         timecode: "00:00:38 - 00:00:48",
                         confidence: 0.89,
                         is_camera_original: false,
-                        match_reason_zh: "画面命中，检测到烧录字幕（疑似剪辑成片）",
-                        match_reason_en: "Visual match, burned-in captions (likely edited cut)"
+                        match_reason_zh: "内容命中，检测到烧录字幕（疑似剪辑成片）",
+                        match_reason_en: "Content match, burned-in captions (edited cut)"
                     ),
                 ]
             ),
@@ -615,46 +615,43 @@ struct LiquidGlassShell<Content: View>: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let inner = content()
+            .shadow(color: .black.opacity(0.30), radius: 1.5, x: 0, y: 0.8) // Crisp foreground legibility on ultra-clear Liquid Glass
             .padding(Space.s5) // 20px generous corner clearance matching R=32 concentric (32 - 20 = 12)
             .frame(width: width, height: height, alignment: .topLeading)
 
         Group {
             if useLiveBlur {
                 if #available(macOS 26.0, *) {
-                    // Authentic native macOS Liquid Glass (.clear) — ultra-transparent optical refraction
-                    inner
-                        .background(tint.opacity(0.28), in: shape)
-                        .glassEffect(.clear, in: shape)
-                        .shadow(color: .black.opacity(0.18), radius: 16, x: 0, y: 8)
+                    // Pure native macOS Liquid Glass widget material — zero hand-faked frosted tint or artificial border
+                    GlassEffectContainer(spacing: Space.s3) {
+                        inner
+                            .glassEffect(
+                                tint == .clear ? .clear : .clear.tint(tint),
+                                in: shape
+                            )
+                    }
                 } else {
                     inner
-                        .background(
-                            ZStack {
-                                VisualEffectGlass(material: .underWindowBackground)
-                                Color.white.opacity(0.06)
-                                tint.opacity(0.22)
-                            }
-                        )
+                        .background(VisualEffectGlass(material: .underWindowBackground))
                         .clipShape(shape)
                         .overlay(fresnelRim(shape))
-                        .shadow(color: .black.opacity(0.20), radius: 16, x: 0, y: 8)
                 }
             } else {
-                // Crystal-clear optical glass preview for headless screenshot export (matches native Liquid Glass clarity)
+                // Ultra-clear optical glass preview for headless screenshot export
                 inner
                     .background(
                         ZStack {
-                            Color.white.opacity(0.06)
-                            tint.opacity(0.16)
+                            Color.white.opacity(0.05)
+                            tint.opacity(0.14)
                             LinearGradient(
-                                colors: [.white.opacity(0.16), .white.opacity(0.02), .white.opacity(0.05)],
+                                colors: [.white.opacity(0.15), .white.opacity(0.01), .white.opacity(0.05)],
                                 startPoint: .topLeading, endPoint: .bottomTrailing
                             )
                         }
                     )
                     .clipShape(shape)
                     .overlay(fresnelRim(shape))
-                    .shadow(color: .black.opacity(0.18), radius: 18, x: 0, y: 8)
+                    .shadow(color: .black.opacity(0.16), radius: 16, x: 0, y: 8)
             }
         }
         .environment(\.colorScheme, .dark)
@@ -752,10 +749,10 @@ struct CompactWidgetView: View {
         let vramBig = String(format: "%.1f", vramUsed)
         let vramDenom = String(format: "/%.0fG", vramTotal)
 
-        // Headless screen-off state judgment at a glance
+        // Headless screen-off state judgment at a glance (high-contrast pills for Liquid Glass legibility)
         let badgeText = waiting ? l.t("需关注", "Action") : (busy ? l.t("息屏运行", "Active") : l.t("息屏待命", "Standby"))
-        let badgeBg = waiting ? Palette.warning : (busy ? Palette.primary.opacity(0.26) : Color.white.opacity(0.14))
-        let badgeFg = waiting ? Color(hex: 0x1C1304) : (busy ? Palette.primaryBright : Palette.ink)
+        let badgeBg = waiting ? Palette.warning : (busy ? Palette.primary.opacity(0.36) : Color.black.opacity(0.28))
+        let badgeFg = waiting ? Color(hex: 0x1C1304) : (busy ? Color.white : Palette.ink)
 
         LiquidGlassShell(width: 200, height: 200, cornerRadius: Radius.widget, tint: tint, useLiveBlur: useLiveBlur) {
             VStack(alignment: .leading, spacing: 0) {
@@ -863,9 +860,12 @@ struct ExpandedWidgetView: View {
                         Text(s.device_name)
                             .font(.system(size: 15, weight: .semibold)).foregroundColor(Palette.ink)
                         if let vd = s.virtual_desktop {
-                            Text(vd.remote_control_active ? l.t("· ToDesk 远控", "· ToDesk") : l.t("· 虚拟屏就绪", "· VDesk"))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundColor(vd.remote_control_active ? Palette.warning : Palette.primaryBright)
+                            Text(vd.remote_control_active ? l.t("ToDesk 远控", "ToDesk") : l.t("虚拟屏就绪", "VDesk Ready"))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(vd.remote_control_active ? Color(hex: 0x1C1304) : Palette.ink)
+                                .padding(.horizontal, Space.s2)
+                                .frame(height: 20)
+                                .background(Capsule().fill(vd.remote_control_active ? Palette.warning : Color.black.opacity(0.26)))
                         }
                     }
                     Spacer()
@@ -919,12 +919,12 @@ struct ExpandedWidgetView: View {
                                     .foregroundColor(Palette.ink)
                                     .lineLimit(1)
                                 if let count = s.primary_task?.results?.count, count > 0 {
-                                    Text(l.t("\(count) 段", "\(count) hits"))
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundColor(Palette.primaryBright)
+                                    Text(l.t("\(count) 片段", "\(count) clips"))
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(Color.white)
                                         .padding(.horizontal, Space.s2)
                                         .frame(height: 20)
-                                        .background(Capsule().fill(Palette.primary.opacity(0.20)))
+                                        .background(Capsule().fill(Palette.primary.opacity(0.38)))
                                 }
                             }
                             Text(String(format: l.t("GPU %d%% · 显存 %.1f/%.0fG · %d°C", "GPU %d%% · VRAM %.1f/%.0fG · %d°C"), gpuPct, vramUsed, vramTotal, Int(round(s.current?.temp_c ?? 0))))
@@ -978,12 +978,12 @@ struct ExpandedWidgetView: View {
                             .lineLimit(1)
                         Spacer(minLength: Space.s1)
                     }
-                    Text(l.t("本地兜底", "Fallback"))
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundColor(Color.white.opacity(0.74))
+                    Text(l.t("Qwen4 兜底", "Qwen4"))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(Palette.ink)
                         .padding(.horizontal, Space.s2)
                         .frame(height: 20)
-                        .background(Capsule().fill(Color.white.opacity(0.14)))
+                        .background(Capsule().fill(Color.black.opacity(0.28)))
                     Button(action: { store.submitPrompt() }) {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 20))
@@ -1549,7 +1549,7 @@ func renderBilingualShowcase(to dir: String) {
                             let demo = SparkSummary.builtInDemo()
                             st.summary = SparkSummary(
                                 version: demo.version, device_name: demo.device_name, demo_mode: true,
-                                node_state: "running", headline_zh: "找白色机器人", headline_en: "Find robot clip",
+                                node_state: "running", headline_zh: "定位本地视频片段", headline_en: "Locate local video clips",
                                 sample_interval_sec: 30, sampled_at: "14:46",
                                 current: demo.current, peaks: demo.peaks, waveform: demo.waveform,
                                 primary_task: demo.primary_task, running_task_count: 1,
