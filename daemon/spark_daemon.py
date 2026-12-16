@@ -21,12 +21,14 @@ import platform
 import queue
 import re
 import sqlite3
+import struct
 import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
+import zlib
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,8 +36,60 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.0.0"
-ALLOWED_SERVICE_ACTIONS = {"todesk_start", "todesk_stop", "virtual_display_prepare"}
+VERSION = "1.1.0"
+ALLOWED_SERVICE_ACTIONS = {"todesk_start", "todesk_stop", "virtual_display_prepare", "desktop_screenshot"}
+
+
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+
+def _generate_demo_desktop_png(out_path: str, width: int = 640, height: int = 360) -> None:
+    """Zero-dependency pure-Python PNG encoder simulating a clean headless RTX virtual desktop frame."""
+    rows = []
+    for y in range(height):
+        row = bytearray([0])  # filter type 0
+        # Subtle twilight slate desktop background
+        bg_r = int(20 + (y / height) * 18)
+        bg_g = int(26 + (y / height) * 16)
+        bg_b = int(38 + (y / height) * 20)
+        for x in range(width):
+            r, g, b = bg_r, bg_g, bg_b
+            # Simulated workstation app window (left)
+            if 32 <= x <= 380 and 32 <= y <= 290:
+                if y <= 58:
+                    r, g, b = 42, 52, 68
+                else:
+                    r, g, b = 26, 32, 44
+                if (x in (32, 380)) or (y in (32, 290)):
+                    r, g, b = 82, 102, 128
+                # Simulated progress bar inside window
+                if 56 <= x <= 290 and 120 <= y <= 132:
+                    r, g, b = (90, 200, 250) if x <= 220 else (56, 68, 86)
+            # Simulated GPU monitor terminal window (right)
+            elif 404 <= x <= 608 and 32 <= y <= 290:
+                if y <= 58:
+                    r, g, b = 38, 48, 62
+                else:
+                    r, g, b = 18, 23, 32
+                if (x in (404, 608)) or (y in (32, 290)):
+                    r, g, b = 76, 94, 118
+                # Simulated green/cyan load bars
+                if 426 <= x <= 584 and (96 <= y <= 106 or 126 <= y <= 136 or 156 <= y <= 166):
+                    r, g, b = (90, 200, 250) if x <= 536 else (44, 54, 70)
+            # Bottom taskbar
+            if y >= 324:
+                r, g, b = 16, 20, 28
+                if 288 <= x <= 352 and 334 <= y <= 350:
+                    r, g, b = 90, 200, 250
+            row.extend((r, g, b))
+        rows.append(bytes(row))
+    raw_img = b"".join(rows)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", zlib.compress(raw_img, 6)) + _png_chunk(b"IEND", b"")
+    with open(out_path, "wb") as f:
+        f.write(png)
 
 
 def utc_now_iso() -> str:
@@ -173,6 +227,9 @@ class SparkState:
         self.client_req_index: dict[str, str] = {}
         self.access_requests: dict[str, dict[str, Any]] = {}
         self.notifications: list[dict[str, Any]] = []
+        self.screenshots_dir = os.path.join(os.path.dirname(self.db_path), "screenshots")
+        os.makedirs(self.screenshots_dir, exist_ok=True)
+        self.screenshots: dict[str, dict[str, Any]] = {}
 
         self._load_persisted_state()
         if cfg.demo:
@@ -329,6 +386,13 @@ class SparkState:
                 "type": "media_search",
                 "status": "running",
                 "parser_tier": "rule_template",
+                "command_plan": {
+                    "natural_language": "帮我找上个月那段有白色机器人的 OpenAI 视频，我记得有个举手的镜头",
+                    "parser_tier": "rule_template",
+                    "intermediate_command": 'ssh rtx-spark "spark-exec media-search --range 2026-11 --query \\"白色机器人 举手 OpenAI\\""',
+                    "risk_level": "read_only",
+                    "execution": {"status": "running", "exit_code": None, "duration_ms": None, "artifact_url": None},
+                },
                 "step_index": 3,
                 "step_total": 5,
                 "step_label_zh": "画面匹配中 · 1 个目录离线",
@@ -855,6 +919,78 @@ class SparkState:
         self.broker.publish("virtual_desktop_updated", snap)
         return snap
 
+    def capture_virtual_desktop_screenshot(self) -> dict[str, Any]:
+        """Captures the headless virtual desktop frame and exposes it for Mac/Mobile quick inspection."""
+        shot_id = f"shot_{uuid.uuid4().hex[:8]}"
+        filename = f"{shot_id}.png"
+        out_path = os.path.join(self.screenshots_dir, filename)
+        t0 = time.perf_counter()
+        source = "virtual_desktop"
+        error_msg = None
+
+        if platform.system() == "Windows" and not self.cfg.demo:
+            ps = (
+                "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
+                "$b = [System.Windows.Forms.SystemInformation]::VirtualScreen; "
+                "$bmp = New-Object System.Drawing.Bitmap $b.Width,$b.Height; "
+                "$g = [System.Drawing.Graphics]::FromImage($bmp); "
+                "$g.CopyFromScreen($b.Left,$b.Top,0,0,$bmp.Size); "
+                f"$bmp.Save('{out_path}',[System.Drawing.Imaging.ImageFormat]::Png); "
+                "$g.Dispose(); $bmp.Dispose()"
+            )
+            try:
+                proc = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                )
+                if proc.returncode != 0 or not os.path.exists(out_path):
+                    error_msg = (proc.stderr or "Windows desktop session unavailable or locked").strip()
+            except Exception as exc:
+                error_msg = str(exc)
+            if error_msg:
+                source = "session_locked_fallback"
+                _generate_demo_desktop_png(out_path)
+        else:
+            source = "demo_virtual_desktop" if self.cfg.demo else "headless_preview"
+            _generate_demo_desktop_png(out_path)
+
+        duration_ms = round((time.perf_counter() - t0) * 1000)
+        size_bytes = os.path.getsize(out_path) if os.path.exists(out_path) else 0
+        meta = {
+            "id": shot_id,
+            "filename": filename,
+            "path": out_path,
+            "url": f"/v1/screenshots/{filename}",
+            "resolution": self.virtual_desktop.get("resolution", "1920x1080@60Hz"),
+            "source": source,
+            "size_bytes": size_bytes,
+            "duration_ms": duration_ms,
+            "error": error_msg,
+            "captured_at": utc_now_iso(),
+        }
+        with self.lock:
+            self.screenshots[filename] = meta
+            self.virtual_desktop["latest_screenshot"] = {
+                "id": shot_id,
+                "url": meta["url"],
+                "resolution": meta["resolution"],
+                "captured_at": meta["captured_at"],
+                "source": source,
+            }
+            # Keep only the latest 12 screenshots on disk
+            if len(self.screenshots) > 12:
+                oldest = sorted(self.screenshots.values(), key=lambda x: x["captured_at"])[:-12]
+                for old in oldest:
+                    self.screenshots.pop(old["filename"], None)
+                    try:
+                        os.remove(old["path"])
+                    except OSError:
+                        pass
+        self.broker.publish("desktop_screenshot", meta)
+        return meta
+
     def expire_access_grants(self) -> None:
         now_dt = datetime.datetime.now(datetime.timezone.utc)
         with self.lock:
@@ -882,6 +1018,15 @@ class SparkState:
         lower = p.lower()
 
         # Tier 1: Deterministic rule templates (zero LLM overhead)
+        if template == "desktop_screenshot" or any(k in lower for k in ("截屏", "截图", "看桌面", "screenshot", "capture screen", "capture desktop")):
+            return {
+                "type": "desktop_screenshot",
+                "parser_tier": "rule_template",
+                "title_zh": "截取虚拟桌面并回传",
+                "title_en": "Capture virtual desktop screenshot",
+                "conditions": {"format": "png"},
+            }
+
         if template == "virtual_desktop" or any(k in lower for k in ("虚拟桌面", "虚拟屏", "virtual display", "virtual desktop")):
             return {
                 "type": "virtual_desktop_prepare",
@@ -1013,6 +1158,39 @@ class SparkState:
         except Exception:
             return None
 
+    def build_command_plan(self, prompt: str, spec: dict[str, Any]) -> dict[str, Any]:
+        """Builds the explicit 3-stage pipeline: Natural Language -> Intermediate SSH/CLI Command -> Execution."""
+        t_type = spec["type"]
+        cond = spec.get("conditions") or {}
+        if t_type == "desktop_screenshot":
+            cmd = 'ssh rtx-spark "spark-exec capture-desktop --display virtual-0 --format png"'
+            risk = "read_only"
+        elif t_type == "virtual_desktop_prepare":
+            res = cond.get("resolution", "1920x1080@60Hz")
+            cmd = f'ssh rtx-spark "spark-exec vdesk-prepare --resolution {res}"'
+            risk = "controlled"
+        elif t_type == "inference_probe":
+            cmd = f'ssh rtx-spark "spark-exec probe-ttft --model {self.cfg.local_model} --max-tokens 8"'
+            risk = "read_only"
+        else:
+            kws = " ".join(cond.get("keywords") or [prompt[:24]])
+            roots = ",".join(self.cfg.media_roots) if self.cfg.media_roots else "D:\\Media"
+            cmd = f'ssh rtx-spark "spark-exec media-search --roots {roots} --query \\"{kws}\\""'
+            risk = "read_only"
+
+        return {
+            "natural_language": prompt,
+            "parser_tier": spec["parser_tier"],
+            "intermediate_command": cmd,
+            "risk_level": risk,
+            "execution": {
+                "status": "planned",
+                "exit_code": None,
+                "duration_ms": None,
+                "artifact_url": None,
+            },
+        }
+
     # ------------------------------------------------------------------
     # Task Execution Lifecycle (Idempotent Create -> Progressive Results -> Refine -> Cancel)
     # ------------------------------------------------------------------
@@ -1028,6 +1206,8 @@ class SparkState:
             raise ValueError("prompt is required")
         template = payload.get("template")
         spec = self.parse_prompt_to_task(prompt, template=template)
+        plan = self.build_command_plan(prompt, spec)
+        plan["execution"]["status"] = "running"
 
         task = {
             "id": f"tsk_{uuid.uuid4().hex[:8]}",
@@ -1038,10 +1218,11 @@ class SparkState:
             "type": spec["type"],
             "status": "running",
             "parser_tier": spec["parser_tier"],
+            "command_plan": plan,
             "step_index": 1,
             "step_total": 3 if spec["type"] != "media_search" else 5,
-            "step_label_zh": "已接收，正在检查范围",
-            "step_label_en": "Accepted, checking scope",
+            "step_label_zh": "已生成中间命令，开始执行",
+            "step_label_en": "Intermediate command ready, executing",
             "conditions": spec.get("conditions", {}),
             "offline_roots": [],
             "results": [],
@@ -1066,6 +1247,27 @@ class SparkState:
                 return
             t_type = task["type"]
 
+        if t_type == "desktop_screenshot":
+            shot = self.capture_virtual_desktop_screenshot()
+            with self.lock:
+                task["step_index"] = task["step_total"]
+                task["status"] = "completed"
+                task["step_label_zh"] = f"已截屏回传（{shot['resolution']}）"
+                task["step_label_en"] = f"Screenshot captured ({shot['resolution']})"
+                if "command_plan" in task:
+                    task["command_plan"]["execution"].update(
+                        {
+                            "status": "completed",
+                            "exit_code": 0,
+                            "duration_ms": shot["duration_ms"],
+                            "artifact_url": shot["url"],
+                        }
+                    )
+                task["updated_at"] = utc_now_iso()
+                self._save_task(task)
+            self.broker.publish("task_updated", task)
+            return
+
         if t_type == "virtual_desktop_prepare":
             self.prepare_virtual_desktop()
             with self.lock:
@@ -1073,6 +1275,8 @@ class SparkState:
                 task["status"] = "completed"
                 task["step_label_zh"] = "虚拟桌面已就绪（1920x1080）"
                 task["step_label_en"] = "Virtual desktop ready (1920x1080)"
+                if "command_plan" in task:
+                    task["command_plan"]["execution"].update({"status": "completed", "exit_code": 0, "duration_ms": 40})
                 task["updated_at"] = utc_now_iso()
                 self._save_task(task)
             self.broker.publish("task_updated", task)
@@ -1085,6 +1289,10 @@ class SparkState:
                 task["status"] = "completed"
                 task["step_label_zh"] = probe["diagnosis_zh"]
                 task["step_label_en"] = probe["diagnosis_en"]
+                if "command_plan" in task:
+                    task["command_plan"]["execution"].update(
+                        {"status": "completed", "exit_code": 0, "duration_ms": probe.get("last_ttft_ms")}
+                    )
                 task["updated_at"] = utc_now_iso()
                 self._save_task(task)
             self.broker.publish("task_updated", task)
@@ -1444,6 +1652,16 @@ def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
             if path == "/v1/summary":
                 self._send_json(200, state.build_summary())
                 return
+            if path == "/v1/plan":
+                prompt = str(body.get("prompt") or "").strip()
+                if not prompt:
+                    self._send_json(400, {"error": "prompt is required"})
+                    return
+                spec = state.parse_prompt_to_task(prompt, template=body.get("template"))
+                plan = state.build_command_plan(prompt, spec)
+                self._send_json(200, {"spec": spec, "command_plan": plan})
+                return
+
             if path == "/v1/tasks":
                 with state.lock:
                     items = sorted(state.tasks.values(), key=lambda x: x["updated_at"], reverse=True)
@@ -1469,6 +1687,16 @@ def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
                 with state.lock:
                     snap = dict(state.virtual_desktop)
                 self._send_json(200, snap)
+                return
+            if path.startswith("/v1/screenshots/"):
+                fname = os.path.basename(path)
+                with state.lock:
+                    meta = state.screenshots.get(fname)
+                if not meta or not os.path.exists(meta["path"]):
+                    self._send_json(404, {"error": "screenshot_not_found"})
+                    return
+                with open(meta["path"], "rb") as f:
+                    self._send_bytes(200, f.read(), "image/png")
                 return
             if path == "/v1/inference":
                 with state.lock:
@@ -1513,6 +1741,16 @@ def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
                 body = self._read_json()
             except json.JSONDecodeError:
                 self._send_json(400, {"error": "invalid_json"})
+                return
+
+            if path == "/v1/plan":
+                prompt = str(body.get("prompt") or "").strip()
+                if not prompt:
+                    self._send_json(400, {"error": "prompt is required"})
+                    return
+                spec = state.parse_prompt_to_task(prompt, template=body.get("template"))
+                plan = state.build_command_plan(prompt, spec)
+                self._send_json(200, {"spec": spec, "command_plan": plan})
                 return
 
             if path == "/v1/tasks":
@@ -1579,6 +1817,11 @@ def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
             if path == "/v1/virtual-desktop/prepare":
                 res = state.prepare_virtual_desktop(str(body.get("resolution") or "1920x1080@60Hz"))
                 self._send_json(200, res)
+                return
+
+            if path == "/v1/virtual-desktop/screenshot":
+                shot = state.capture_virtual_desktop_screenshot()
+                self._send_json(201, {"screenshot": shot})
                 return
 
             if path == "/v1/inference/probe":

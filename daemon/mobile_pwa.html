@@ -217,12 +217,26 @@
           <button class="btn ghost" id="cancelTaskBtn" onclick="cancelActiveTask()"></button>
         </div>
         <div class="segs" id="taskSegs"></div>
+        <div id="cmdPlanBox" class="item" style="display:none; gap:4px; padding:8px 12px;">
+          <div class="sub" style="font-size:11px;" id="cmdPlanHeader">—</div>
+          <code id="cmdPlanCode" style="font-family:ui-monospace,SFMono-Regular,monospace; font-size:11px; color:#BAE6FD; word-break:break-all;"></code>
+        </div>
       </div>
 
       <form class="input-slot" onsubmit="submitPrompt(event)">
         <input id="promptInput" autocomplete="off" />
         <button class="btn" type="submit" id="sendBtn">Go</button>
       </form>
+    </section>
+
+    <!-- Virtual Desktop & One-Click Screenshot Card -->
+    <section class="glass-card" id="vdeskCard">
+      <div class="row">
+        <span class="title" id="vdeskTitle"></span>
+        <button class="btn ghost" id="shotBtn" onclick="captureDesktop()"></button>
+      </div>
+      <div class="sub" id="vdeskMeta">—</div>
+      <img id="shotPreview" alt="Virtual Desktop Screenshot" style="display:none; width:100%; border-radius:12px; border:1px solid rgba(255,255,255,0.20);" />
     </section>
 
     <!-- ToDesk Access Gate Card (shown when pending or active) -->
@@ -267,6 +281,10 @@
         revoke: "立即收回",
         vdeskReady: "虚拟屏就绪",
         vdeskRemote: "ToDesk 远控中",
+        vdeskTitle: "无屏虚拟桌面 · 一键截屏",
+        capture: "截屏回传",
+        capturing: "截屏中…",
+        cmdPipeline: "自然语言 → 中间 SSH 命令 → 执行",
         accessTitle: "远程放行审批",
       },
       en: {
@@ -288,6 +306,10 @@
         revoke: "Revoke Now",
         vdeskReady: "Virtual Display Ready",
         vdeskRemote: "ToDesk Active",
+        vdeskTitle: "Virtual Desktop · Screenshot",
+        capture: "Capture Desktop",
+        capturing: "Capturing…",
+        cmdPipeline: "Natural Language → Intermediate SSH → Exec",
         accessTitle: "Remote Access Gate",
       },
     };
@@ -335,6 +357,8 @@
       document.getElementById("cancelTaskBtn").textContent = t("stop");
       document.getElementById("ttftTitle").textContent = t("ttftTitle");
       document.getElementById("probeBtn").textContent = t("probe");
+      document.getElementById("vdeskTitle").textContent = t("vdeskTitle");
+      document.getElementById("shotBtn").textContent = t("capture");
 
       const pill = document.getElementById("statePill");
       pill.className = "pill " + (s.node_state || "idle");
@@ -342,6 +366,13 @@
 
       const vd = s.virtual_desktop || {};
       document.getElementById("vdeskBadge").textContent = vd.remote_control_active ? t("vdeskRemote") : `${t("vdeskReady")} · ${vd.resolution || ""}`;
+      document.getElementById("vdeskMeta").textContent = `${vd.driver || "VDD"} · ${vd.resolution || "1920x1080"}`;
+      const shotImg = document.getElementById("shotPreview");
+      if (vd.latest_screenshot && vd.latest_screenshot.url) {
+        const suffix = TOKEN ? `?token=${encodeURIComponent(TOKEN)}` : "";
+        shotImg.src = vd.latest_screenshot.url + suffix;
+        shotImg.style.display = "block";
+      }
 
       const pt = s.primary_task;
       if (s.pending_access_count > 0) {
@@ -377,6 +408,14 @@
           segHtml += `<div class="seg ${i < pt.step_index ? "on" : ""}"></div>`;
         }
         document.getElementById("taskSegs").innerHTML = segHtml;
+        const planBox = document.getElementById("cmdPlanBox");
+        if (pt.command_plan && pt.command_plan.intermediate_command) {
+          planBox.style.display = "flex";
+          document.getElementById("cmdPlanHeader").textContent = `${t("cmdPipeline")} (${pt.command_plan.risk_level})`;
+          document.getElementById("cmdPlanCode").textContent = pt.command_plan.intermediate_command;
+        } else {
+          planBox.style.display = "none";
+        }
       } else {
         wrap.style.display = "none";
       }
@@ -445,6 +484,13 @@
       const btn = document.getElementById("probeBtn");
       btn.textContent = t("probing");
       await api("/v1/inference/probe", "POST", {});
+      await refresh();
+    }
+
+    async function captureDesktop() {
+      const btn = document.getElementById("shotBtn");
+      btn.textContent = t("capturing");
+      await api("/v1/virtual-desktop/screenshot", "POST", {});
       await refresh();
     }
 

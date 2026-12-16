@@ -172,6 +172,41 @@ class TestSparkDaemon(unittest.TestCase):
             manifest = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(manifest["short_name"], "RTX Spark")
 
+    def test_three_stage_command_plan_and_desktop_screenshot(self) -> None:
+        # 1. Dry-run NL -> Intermediate SSH Command plan
+        code, planned = self._req("/v1/plan", "POST", {"prompt": "截一张当前桌面图"})
+        self.assertEqual(code, 200)
+        plan = planned["command_plan"]
+        self.assertEqual(plan["natural_language"], "截一张当前桌面图")
+        self.assertIn("ssh rtx-spark", plan["intermediate_command"])
+        self.assertEqual(plan["risk_level"], "read_only")
+
+        # 2. One-click virtual desktop screenshot endpoint returns a valid PNG
+        code2, shot_resp = self._req("/v1/virtual-desktop/screenshot", "POST", {})
+        self.assertEqual(code2, 201)
+        shot = shot_resp["screenshot"]
+        self.assertTrue(shot["url"].startswith("/v1/screenshots/shot_"))
+
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{shot['url']}",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        with opener.open(req, timeout=5) as img_resp:
+            self.assertEqual(img_resp.status, 200)
+            self.assertEqual(img_resp.headers.get("Content-Type"), "image/png")
+            png_bytes = img_resp.read()
+            self.assertTrue(png_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        # 3. Natural language prompt triggers screenshot task through 3-stage pipeline
+        code3, task_resp = self._req("/v1/tasks", "POST", {"prompt": "帮我截屏看看桌面"})
+        self.assertEqual(code3, 201)
+        self.assertIn("command_plan", task_resp["task"])
+        self.assertEqual(task_resp["task"]["type"], "desktop_screenshot")
+        time.sleep(0.2)
+        _, summary = self._req("/v1/summary")
+        self.assertIsNotNone(summary["virtual_desktop"].get("latest_screenshot"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -29,7 +29,8 @@ RTX Spark 参考系统天气小组件的克制层级，在 Mac 桌面和手机�
   1. 确定性规则模板（零模型等待）
   2. 可选云端模型（仅在配置后按需调用）
   3. 无云端模型时由本地 Ollama 大模型按需兜底解析，用完交回控制服务执行
-- **展开卡内置输入框，省去 SSH 步骤：** 直接在 2:1 展开卡片或手机端输入一句话派发任务、追加筛选条件（如“只留相机原片”）或停止剩余步骤。
+- **三层透明执行链路（自然语言 → 中间 SSH/命令行 → 受控执行）：** 在 2:1 展开卡片或手机端输入自然语言，系统先生成透明可核查的中间 SSH/CLI 命令计划（`POST /v1/plan`），再按白名单受控执行，既免去手动开 SSH，又不做黑盒操作。
+- **无屏虚拟桌面一键截屏回传（`POST /v1/virtual-desktop/screenshot`）：** 点一下“一键截屏回传”（或直接输入“截一张桌面图”），把 RTX 虚拟桌面画面直接传回 Mac 或手机预览，不用专门开远程桌面确认界面状态。
 - **ToDesk 放行审批与无屏虚拟桌面感知：** 有人请求通过 ToDesk 接入时收到轻提醒，一键放行（默认 30 分钟到期自动收回），或对白名单设备自动放行并通知；同时实时感知无屏虚拟显示器（VDD）与远控占用状态。
 - **首字延迟（TTFT）与显存溢出按需诊断：** 默认关闭自动 Token 探测，不浪费显存与算力；被动识别 Ollama 模型是否溢出到系统内存，需要时一键执行 8-token 轻探测获取首字延迟（ms）与吞吐（tok/s）。
 - **Mac 与手机同一套接口：** 轻量 HTTP + SSE 服务同时驱动原生 macOS Liquid Glass 应用（`RTX Spark.app`）和手机端 Liquid Glass PWA（Safari 添加到主屏幕，经局域网或 Tailscale 即可在手机操控）。
@@ -83,10 +84,11 @@ python3 tests/test_daemon.py
 |---|---|
 | `GET /v1/summary` | 桌面与手机小组件单次拉取快照：4 态状态、时间窗峰值、峰值高亮波形、主任务进度、虚拟桌面状态、待放行计数与 TTFT 健康度 |
 | `GET /v1/events` | 事件驱动 SSE 推送（仅在出现峰值、任务推进或放行请求时推送） |
-| `GET /v1/tasks` · `POST /v1/tasks` | 查询或幂等提交任务（`client_request_id` 防断线重复建单），支持三级解析 |
+| `POST /v1/plan` | 预览三层转换：自然语言 → 中间 SSH/CLI 命令计划与风险等级 |
+| `GET /v1/tasks` · `POST /v1/tasks` | 查询或幂等提交任务（附完整 `command_plan` 与三层执行记录） |
 | `POST /v1/tasks/{id}/refine` · `cancel` | 追加筛选条件（如只留相机原片）或停止剩余步骤并保留已有结果 |
 | `POST /v1/access/request` · `/{id}/decide` | 发起 ToDesk 接入请求（或白名单自动放行）、一键限时放行、拒绝或立即收回 |
-| `GET /v1/virtual-desktop` · `POST /prepare` | 查询无屏虚拟显示器与远控占用状态，按需准备 1080p 虚拟桌面 |
+| `GET /v1/virtual-desktop` · `POST /prepare` · `POST /screenshot` | 查询虚拟屏与远控状态、按需准备 1080p 虚拟屏，或一键截屏回传 PNG（`/v1/screenshots/{id}.png`） |
 | `GET /v1/inference` · `POST /probe` | 被动检测显存溢出 + 可选按需首字延迟（TTFT）与吞吐探测 |
 | `GET /v1/inventory` | Windows 与 WSL 下的模型只读盘点 |
 

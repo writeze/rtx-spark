@@ -29,7 +29,8 @@ RTX Spark turns workstation oversight into a **calm, Weather-widget-style Liquid
   1. Deterministic rule templates (instant, zero LLM cost)
   2. Optional cloud LLM (only when configured)
   3. On-demand local LLM fallback via Ollama (only when cloud is unavailable — never resident for supervision)
-- **Built-in Command Input — Skip SSH & Terminals:** Dispatch tasks or refine search conditions directly from the 2:1 Liquid Glass card or your phone.
+- **3-Stage Auditable Pipeline (Natural Language → Intermediate SSH/CLI → Execution):** Type plain language in the 2:1 Liquid Glass card or phone; RTX Spark translates it into an auditable intermediate SSH/CLI command plan (`POST /v1/plan`), then executes safely within allowlisted handlers — no manual SSH terminal juggling.
+- **One-Click Headless Desktop Screenshot (`POST /v1/virtual-desktop/screenshot`):** Tap **Capture Desktop** (or type `"screenshot"`) to snap the virtual desktop screen and stream a PNG straight back to macOS or iPhone without launching remote desktop.
 - **ToDesk Controlled Access Gate & Headless Virtual Desktop Awareness:** Receive a gentle alert when a collaborator requests ToDesk access, approve with a 30-minute auto-expiring TTL (or auto-approve trusted whitelist devices with notification), and track virtual display readiness (`VDD / 1920x1080`) without black-screen guesswork.
 - **On-Demand TTFT & VRAM Diagnostics:** Passively checks Ollama VRAM-vs-RAM spill at zero token cost; runs a tiny 8-token **Time-To-First-Token (TTFT)** & throughput probe strictly on demand.
 - **Cross-Device Ready (macOS + Mobile PWA):** The same lightweight HTTP + SSE daemon powers both the native macOS Liquid Glass app (`RTX Spark.app`) and a responsive mobile Liquid Glass PWA (add to iPhone Home Screen over LAN or Tailscale).
@@ -105,10 +106,11 @@ python3 tests/test_daemon.py
 |---|---|
 | `GET /v1/summary` | Single-fetch snapshot for 1:1 / 2:1 widgets: 4-state status, rolling peaks, peak-tagged waveform, primary task, virtual desktop, pending ToDesk grants, and TTFT health |
 | `GET /v1/events` | Event-driven SSE stream (peaks, task progress, access requests — no steady-state spam) |
-| `GET /v1/tasks` · `POST /v1/tasks` | List or submit idempotent tasks (`client_request_id`) via 3-tier parsing |
+| `POST /v1/plan` | Dry-run 3-stage translation: Natural Language → Intermediate SSH/CLI Command Plan (with risk level) |
+| `GET /v1/tasks` · `POST /v1/tasks` | List or submit idempotent tasks (`client_request_id`) with attached `command_plan` |
 | `POST /v1/tasks/{id}/refine` · `cancel` | Refine results (e.g. camera originals only) or stop remaining steps while preserving hits |
 | `POST /v1/access/request` · `/{id}/decide` | Trigger ToDesk approval (or whitelist auto-approve), approve with TTL, reject, or revoke |
-| `GET /v1/virtual-desktop` · `POST /prepare` | Inspect headless virtual display & remote session status; prepare 1080p virtual display |
+| `GET /v1/virtual-desktop` · `POST /prepare` · `POST /screenshot` | Inspect virtual display status, prepare 1080p headless display, or capture & return a desktop PNG (`/v1/screenshots/{id}.png`) |
 | `GET /v1/inference` · `POST /probe` | Passive VRAM spill inspection + optional on-demand TTFT & tok/s probe |
 | `GET /v1/inventory` | Read-only model inventory across Windows and WSL |
 

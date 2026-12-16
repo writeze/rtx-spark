@@ -94,12 +94,20 @@ struct TaskResultItem: Decodable, Identifiable {
     let match_reason_en: String
 }
 
+struct CommandPlan: Decodable {
+    let natural_language: String
+    let parser_tier: String
+    let intermediate_command: String
+    let risk_level: String
+}
+
 struct ManagedTask: Decodable, Identifiable {
     let id: String
     let title_zh: String
     let title_en: String
     let status: String
     let parser_tier: String
+    let command_plan: CommandPlan?
     let step_index: Int
     let step_total: Int
     let step_label_zh: String
@@ -120,6 +128,14 @@ struct AccessRequestItem: Decodable, Identifiable {
     let auto_approved: Bool?
 }
 
+struct DesktopScreenshotMeta: Decodable {
+    let id: String
+    let url: String
+    let resolution: String
+    let captured_at: String
+    let source: String?
+}
+
 struct VirtualDesktopInfo: Decodable {
     let display_ready: Bool
     let driver: String
@@ -127,6 +143,7 @@ struct VirtualDesktopInfo: Decodable {
     let session_state: String
     let remote_control_active: Bool
     let remote_client: String?
+    let latest_screenshot: DesktopScreenshotMeta?
 }
 
 struct InferenceHealth: Decodable {
@@ -209,6 +226,12 @@ extension SparkSummary {
                 title_en: "Find white robot waving clip",
                 status: "running",
                 parser_tier: "rule_template",
+                command_plan: CommandPlan(
+                    natural_language: "帮我找上个月那段有白色机器人的 OpenAI 视频",
+                    parser_tier: "rule_template",
+                    intermediate_command: "ssh rtx-spark \"spark-exec media-search --range 2026-11 --query \\\"白色机器人 举手\\\"\"",
+                    risk_level: "read_only"
+                ),
                 step_index: 3,
                 step_total: 5,
                 step_label_zh: "画面匹配中 · 1 个目录离线",
@@ -259,7 +282,8 @@ extension SparkSummary {
                 resolution: "1920x1080@60Hz",
                 session_state: "headless_ready",
                 remote_control_active: false,
-                remote_client: nil
+                remote_client: nil,
+                latest_screenshot: nil
             ),
             inference: InferenceHealth(
                 auto_probe_enabled: false,
@@ -304,6 +328,8 @@ class SparkStore: ObservableObject {
     @Published var promptText: String = ""
     @Published var toastMessage: String? = nil
     @Published var probingTTFT: Bool = false
+    @Published var capturingDesktop: Bool = false
+    @Published var desktopScreenshotImage: NSImage? = nil
     @Published var activeTab: Int = 0
 
     @Published var baseURL: String
@@ -469,6 +495,39 @@ class SparkStore: ObservableObject {
         guard let req = makeRequest("/v1/virtual-desktop/prepare", method: "POST", body: ["resolution": "1920x1080@60Hz"]) else { return }
         Task {
             _ = try? await URLSession.shared.data(for: req)
+            self.refreshNow()
+        }
+    }
+
+    func captureDesktopScreenshot() {
+        capturingDesktop = true
+        if !connected || useDemoMode {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                self.capturingDesktop = false
+                self.showToast(self.l10n.t("演示模式：请启动 daemon 后接收真实桌面截屏", "Demo: start daemon to receive live desktop PNG"))
+            }
+            return
+        }
+        guard let req = makeRequest("/v1/virtual-desktop/screenshot", method: "POST", body: [:]) else {
+            capturingDesktop = false
+            return
+        }
+        Task {
+            defer { self.capturingDesktop = false }
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let shot = json["screenshot"] as? [String: Any],
+                  let relURL = shot["url"] as? String,
+                  let imgReq = self.makeRequest(relURL) else {
+                self.showToast(self.l10n.t("截屏失败，请检查虚拟桌面会话", "Screenshot failed; check virtual desktop session"))
+                return
+            }
+            if let (imgData, _) = try? await URLSession.shared.data(for: imgReq),
+               let img = NSImage(data: imgData) {
+                self.desktopScreenshotImage = img
+                self.showToast(self.l10n.t("已截屏回传桌面画面", "Desktop screenshot received"))
+            }
             self.refreshNow()
         }
     }
@@ -990,6 +1049,19 @@ struct DetailDrawerView: View {
                 }
                 Text(l.t(pt.step_label_zh, pt.step_label_en))
                     .font(.system(size: 12)).foregroundColor(Palette.muted)
+                if let plan = pt.command_plan {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(l.t("中间命令（自然语言 → SSH/CLI → 执行）", "Intermediate Command (NL → SSH/CLI → Exec)"))
+                            .font(.system(size: 10.5, weight: .medium)).foregroundColor(Palette.disabled)
+                        Text(plan.intermediate_command)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundColor(Palette.primaryBright)
+                            .lineLimit(2)
+                    }
+                    .padding(Space.s2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).fill(Color.black.opacity(0.24)))
+                }
                 HStack(spacing: Space.s2) {
                     pillAction(l.t("只留相机原片", "Originals Only"), accent: false) { store.refineOriginals() }
                     pillAction(l.t("停止剩余步骤", "Stop Remaining"), accent: false) { store.cancelActiveTask() }
@@ -1036,8 +1108,20 @@ struct DetailDrawerView: View {
                 }
                 Text("\(vd.driver) · \(vd.resolution)")
                     .font(.system(size: 12)).foregroundColor(Palette.muted)
-                pillAction(l.t("准备虚拟桌面 (1080p)", "Prepare Virtual Desktop"), accent: false) {
-                    store.prepareVirtualDesktop()
+                HStack(spacing: Space.s2) {
+                    pillAction(store.capturingDesktop ? l.t("截屏中…", "Capturing…") : l.t("一键截屏回传", "Capture Desktop"), accent: true) {
+                        store.captureDesktopScreenshot()
+                    }
+                    pillAction(l.t("准备虚拟屏", "Prepare VDesk"), accent: false) {
+                        store.prepareVirtualDesktop()
+                    }
+                }
+                if let img = store.desktopScreenshotImage {
+                    Image(nsImage: img)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
                 }
             }
             .padding(Space.s3)
