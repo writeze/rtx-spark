@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
-VERSION = "1.8.2"
+VERSION = "1.8.3"
 ALLOWED_SERVICE_ACTIONS = {"todesk_start", "todesk_stop", "virtual_display_prepare", "desktop_screenshot"}
 
 
@@ -306,6 +306,9 @@ class SparkState:
             "message_en": "",
             "updated_at": None,
         }
+        self._pull_cancel_event = threading.Event()
+        self._pull_resp_lock = threading.Lock()
+        self._pull_resp: Any = None
         self.role_overrides: dict[str, str] = {}
         self._inventory_cache: tuple[float, dict[str, Any]] | None = None
         self.architecture_test_state: dict[str, Any] = {
@@ -1848,6 +1851,7 @@ class SparkState:
         with self.lock:
             if self.model_pull_state.get("running"):
                 return dict(self.model_pull_state)
+            self._pull_cancel_event.clear()
             self.model_pull_state = {
                 "running": True,
                 "model": tag,
@@ -1862,7 +1866,11 @@ class SparkState:
         if self.cfg.demo:
             def _demo_pull() -> None:
                 for pct in (25, 65, 100):
+                    if self._pull_cancel_event.is_set():
+                        return
                     time.sleep(0.1)
+                    if self._pull_cancel_event.is_set():
+                        return
                     with self.lock:
                         self.model_pull_state.update(
                             {
@@ -1878,6 +1886,7 @@ class SparkState:
             return snap
 
         def _pull_worker() -> None:
+            resp_obj = None
             try:
                 body = json.dumps({"name": tag, "stream": True}).encode("utf-8")
                 req = urllib.request.Request(
@@ -1886,55 +1895,126 @@ class SparkState:
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with _local_urlopen(req, timeout=1800) as resp:
-                    for raw_line in resp:
-                        if not raw_line.strip():
-                            continue
-                        ev = json.loads(raw_line.decode("utf-8"))
-                        if ev.get("error"):
-                            raise RuntimeError(str(ev["error"]))
-                        st = str(ev.get("status") or "downloading")
-                        comp = safe_float(ev.get("completed")) or 0.0
-                        tot = safe_float(ev.get("total")) or 0.0
-                        pct = int(round((comp / tot) * 100)) if tot > 0 else (100 if st == "success" else self.model_pull_state.get("percent", 0))
-                        pct = max(0, min(100, pct))
-                        with self.lock:
-                            self.model_pull_state.update(
-                                {
-                                    "status": st,
-                                    "percent": pct,
-                                    "message_zh": f"拉取 {tag}：{st}" + (f" ({pct}%)" if tot > 0 else ""),
-                                    "message_en": f"Pulling {tag}: {st}" + (f" ({pct}%)" if tot > 0 else ""),
-                                    "updated_at": utc_now_iso(),
-                                }
-                            )
-                self._ollama_caps_cache.pop(tag, None)
-                self._inventory_cache = None
-                with self.lock:
-                    self.model_pull_state.update(
-                        {
-                            "running": False,
-                            "status": "completed",
-                            "percent": 100,
-                            "message_zh": f"已安装 {tag}，现在可以直接切换选用或做模型自检。",
-                            "message_en": f"Installed {tag}; ready to select and use.",
-                            "updated_at": utc_now_iso(),
-                        }
-                    )
+                resp_obj = _local_urlopen(req, timeout=1800)
+                with self._pull_resp_lock:
+                    self._pull_resp = resp_obj
+                for raw_line in resp_obj:
+                    if self._pull_cancel_event.is_set():
+                        break
+                    if not raw_line.strip():
+                        continue
+                    ev = json.loads(raw_line.decode("utf-8"))
+                    if ev.get("error"):
+                        raise RuntimeError(str(ev["error"]))
+                    st = str(ev.get("status") or "downloading")
+                    comp = safe_float(ev.get("completed")) or 0.0
+                    tot = safe_float(ev.get("total")) or 0.0
+                    pct = int(round((comp / tot) * 100)) if tot > 0 else (100 if st == "success" else self.model_pull_state.get("percent", 0))
+                    pct = max(0, min(100, pct))
+                    with self.lock:
+                        if self._pull_cancel_event.is_set():
+                            break
+                        self.model_pull_state.update(
+                            {
+                                "status": st,
+                                "percent": pct,
+                                "message_zh": f"拉取 {tag}：{st}" + (f" ({pct}%)" if tot > 0 else ""),
+                                "message_en": f"Pulling {tag}: {st}" + (f" ({pct}%)" if tot > 0 else ""),
+                                "updated_at": utc_now_iso(),
+                            }
+                        )
+                if self._pull_cancel_event.is_set():
+                    with self.lock:
+                        self.model_pull_state.update(
+                            {
+                                "running": False,
+                                "status": "cancelled",
+                                "message_zh": f"已取消拉取 {tag}",
+                                "message_en": f"Cancelled pull for {tag}",
+                                "updated_at": utc_now_iso(),
+                            }
+                        )
+                else:
+                    self._ollama_caps_cache.pop(tag, None)
+                    self._inventory_cache = None
+                    with self.lock:
+                        self.model_pull_state.update(
+                            {
+                                "running": False,
+                                "status": "completed",
+                                "percent": 100,
+                                "message_zh": f"已安装 {tag}，现在可以直接切换选用或做模型自检。",
+                                "message_en": f"Installed {tag}; ready to select and use.",
+                                "updated_at": utc_now_iso(),
+                            }
+                        )
             except Exception as exc:
                 with self.lock:
-                    self.model_pull_state.update(
-                        {
-                            "running": False,
-                            "status": "failed",
-                            "message_zh": f"拉取 {tag} 失败：{str(exc)[:120]}",
-                            "message_en": f"Pull {tag} failed: {str(exc)[:120]}",
-                            "updated_at": utc_now_iso(),
-                        }
-                    )
+                    if self._pull_cancel_event.is_set():
+                        self.model_pull_state.update(
+                            {
+                                "running": False,
+                                "status": "cancelled",
+                                "message_zh": f"已取消拉取 {tag}",
+                                "message_en": f"Cancelled pull for {tag}",
+                                "updated_at": utc_now_iso(),
+                            }
+                        )
+                    else:
+                        self.model_pull_state.update(
+                            {
+                                "running": False,
+                                "status": "failed",
+                                "message_zh": f"拉取 {tag} 失败：{str(exc)[:120]}",
+                                "message_en": f"Pull {tag} failed: {str(exc)[:120]}",
+                                "updated_at": utc_now_iso(),
+                            }
+                        )
+            finally:
+                with self._pull_resp_lock:
+                    if self._pull_resp is resp_obj:
+                        self._pull_resp = None
+                if resp_obj is not None:
+                    try:
+                        resp_obj.close()
+                    except Exception:
+                        pass
             self.broker.publish("model_pull_updated", dict(self.model_pull_state))
 
         threading.Thread(target=_pull_worker, daemon=True, name="spark-model-pull").start()
+        return snap
+
+    def cancel_model_pull(self) -> dict[str, Any]:
+        """Immediately interrupts an in-progress Ollama / HF GGUF pull by closing the streaming HTTP response."""
+        self._pull_cancel_event.set()
+        with self._pull_resp_lock:
+            resp = self._pull_resp
+            self._pull_resp = None
+        if resp is not None:
+            try:
+                raw_fp = getattr(resp, "fp", None)
+                sock = getattr(raw_fp, "raw", None)
+                if sock and hasattr(sock, "_sock") and sock._sock:
+                    sock._sock.close()
+            except Exception:
+                pass
+            try:
+                resp.close()
+            except Exception:
+                pass
+        with self.lock:
+            tag = str(self.model_pull_state.get("model") or "")
+            self.model_pull_state.update(
+                {
+                    "running": False,
+                    "status": "cancelled",
+                    "message_zh": f"已取消拉取 {tag}" if tag else "当前没有正在进行的拉取任务",
+                    "message_en": f"Cancelled pull for {tag}" if tag else "No active pull",
+                    "updated_at": utc_now_iso(),
+                }
+            )
+            snap = dict(self.model_pull_state)
+        self.broker.publish("model_pull_updated", snap)
         return snap
 
     # ------------------------------------------------------------------
@@ -1946,8 +2026,8 @@ class SparkState:
         size_gb = float(entry.get("size_gb") or 99.0)
         if entry.get("backend") != "ollama" and entry.get("location") != "ollama":
             return (99, size_gb)
-        # Prefer Tencent Hunyuan / Youtu ultra-light agent models first, then compact <=5GB models, then smallest Ollama
-        if any(k in name for k in ("hunyuan", "youtu")) and size_gb <= 6.0:
+        # Prefer Tencent WePocketModel / Hunyuan / Youtu ultra-light agent models first, then compact <=5GB models
+        if any(k in name for k in ("wepocket", "hunyuan", "youtu")) and size_gb <= 6.0:
             return (0, size_gb)
         if any(k in name for k in ("0.5b", "1.5b", "1.7b", "1.8b", "2b", "3b", "4b")) and size_gb <= 5.5:
             return (1, size_gb)
@@ -2005,9 +2085,94 @@ class SparkState:
         vision_gb = float((vision_entry or {}).get("size_gb") or 0.0)
         same_router_main = bool(router_entry and main_entry and router_entry.get("name") == main_entry.get("name"))
         combined_gb = round(main_gb if same_router_main else (router_gb + main_gb), 1)
+        unique_three = {
+            e["name"]: float(e.get("size_gb") or 0.0)
+            for e in (router_entry, main_entry, vision_entry)
+            if e and e.get("name")
+        }
+        all_three_gb = round(sum(unique_three.values()), 1)
         headroom_gb = round(max(0.0, total_vram_gb - combined_gb), 1)
         co_resident_ok = bool(router_entry and main_entry and (combined_gb <= total_vram_gb - 4.0))
         has_dedicated_small = bool(router_entry and float(router_entry.get("size_gb") or 99.0) <= 5.5)
+
+        if all_three_gb > 0 and all_three_gb <= (total_vram_gb - 7.5):
+            vram_strategy = "all_resident"
+            vram_strategy_zh = "三层可同驻显存"
+            vram_strategy_en = "All 3 tiers co-resident"
+            vram_policy_zh = f"小模型（锁定 4K 上下文约 {round(router_gb + 0.4, 1)}G）+ 主力 + 视觉三层合计 {all_three_gb}/{total_vram_gb:.0f}G，48G 显存可直接同驻或毫秒切换。"
+            vram_policy_en = f"Router + Main + Vision total {all_three_gb}/{total_vram_gb:.0f}G; all 3 fit concurrently."
+        elif co_resident_ok:
+            vram_strategy = "router_pinned_mutex_swap"
+            vram_strategy_zh = "小模型常驻 + 主力/视觉自动热切"
+            vram_strategy_en = "Router pinned + Main/Vision mutex swap"
+            vram_policy_zh = f"日常：小模型（约 {round(router_gb + 0.4, 1)}G）与主力（{main_gb}G）并存共占 {combined_gb}G；发截图看图时自动释放主力、保留小模型并拉起视觉（{vision_gb}G），不超 48G。"
+            vram_policy_en = f"Small router stays warm ({round(router_gb + 0.4, 1)}G) with Main ({main_gb}G); Vision ({vision_gb}G) swaps cleanly on image input."
+        else:
+            vram_strategy = "sequential_swap"
+            vram_strategy_zh = "按需单模轮换"
+            vram_strategy_en = "Sequential on-demand swap"
+            vram_policy_zh = "当前模型体积接近总显存上限，系统按需加载单个模型并在 5 分钟空闲后自动释放。"
+            vram_policy_en = "Models load on demand and auto-release after 5m idle."
+
+        # Build 2 ready-to-compare parallel organization profiles (Hybrid Tencent+Qwen4 vs All-Ollama Tencent+Qwen3-30B-A3B+Vision)
+        small_cand = sorted(ollama_runnable, key=self._small_router_score)[0] if ollama_runnable else router_entry
+        qwen4_cand = next((m for m in runnable if "qwen4" in str(m.get("name", "")).lower()), None)
+        fast_ollama_main = next(
+            (m for m in ollama_runnable if "30b-a3b" in str(m.get("name", "")).lower() or "32b" in str(m.get("name", "")).lower()),
+            next((m for m in ollama_runnable if float(m.get("size_gb") or 0) >= 8.0 and not m.get("supports_vision")), None),
+        )
+        vis_cand = next((m for m in runnable if m.get("supports_vision")), vision_entry)
+
+        presets: list[dict[str, Any]] = []
+        if small_cand and qwen4_cand:
+            p_a_peak = round(float(small_cand.get("size_gb") or 0) + float(qwen4_cand.get("size_gb") or 0), 1)
+            presets.append(
+                {
+                    "id": "hybrid_qwen4",
+                    "title_zh": "方案 A · 双引擎混编（腾讯小模型 + Qwen4）",
+                    "title_en": "Plan A · Hybrid (Tencent + Qwen4)",
+                    "router": small_cand["name"],
+                    "main": qwen4_cand["name"],
+                    "vision": vis_cand["name"] if vis_cand else None,
+                    "peak_vram_gb": p_a_peak,
+                    "strategy_zh": f"小模型常驻 + Qwen4 主力（共占 {p_a_peak}/{total_vram_gb:.0f}G，看图自动热切）",
+                    "strategy_en": f"Small resident + Qwen4 main ({p_a_peak}/{total_vram_gb:.0f}G, vision swaps)",
+                    "active": bool(
+                        router_entry and main_entry
+                        and router_entry.get("name") == small_cand["name"]
+                        and main_entry.get("name") == qwen4_cand["name"]
+                    ),
+                }
+            )
+        if small_cand and fast_ollama_main:
+            p_b_all = round(
+                sum(
+                    {
+                        e["name"]: float(e.get("size_gb") or 0)
+                        for e in (small_cand, fast_ollama_main, vis_cand)
+                        if e
+                    }.values()
+                ),
+                1,
+            )
+            presets.append(
+                {
+                    "id": "ollama_co_resident",
+                    "title_zh": "方案 B · 同引擎三层并存（腾讯 + Qwen3 极速）",
+                    "title_en": "Plan B · All-Ollama Co-Resident",
+                    "router": small_cand["name"],
+                    "main": fast_ollama_main["name"],
+                    "vision": vis_cand["name"] if vis_cand else None,
+                    "peak_vram_gb": p_b_all,
+                    "strategy_zh": f"三层同引擎共占 {p_b_all}/{total_vram_gb:.0f}G（89 tok/s 极速 + 看图免切换）",
+                    "strategy_en": f"All 3 in Ollama ({p_b_all}/{total_vram_gb:.0f}G, 89 tok/s + instant vision)",
+                    "active": bool(
+                        router_entry and main_entry
+                        and router_entry.get("name") == small_cand["name"]
+                        and main_entry.get("name") == fast_ollama_main["name"]
+                    ),
+                }
+            )
 
         def _role_payload(role_key: str, entry: dict[str, Any] | None, role_zh: str, role_en: str, desc_zh: str, desc_en: str) -> dict[str, Any]:
             is_pinned = role_key in overrides
@@ -2042,11 +2207,18 @@ class SparkState:
         return {
             "co_resident_ok": co_resident_ok,
             "has_dedicated_small_router": has_dedicated_small,
+            "vram_strategy": vram_strategy,
+            "vram_strategy_zh": vram_strategy_zh,
+            "vram_strategy_en": vram_strategy_en,
+            "vram_policy_zh": vram_policy_zh,
+            "vram_policy_en": vram_policy_en,
+            "presets": presets,
             "vram_budget": {
                 "router_gb": router_gb,
                 "main_gb": main_gb,
                 "vision_gb": vision_gb,
                 "combined_gb": combined_gb,
+                "all_three_gb": all_three_gb,
                 "total_gb": total_vram_gb,
                 "headroom_gb": headroom_gb,
             },
@@ -2143,6 +2315,20 @@ class SparkState:
             res["warning_zh"] = warning_zh
             res["warning_en"] = warning_en
         return res
+
+    def apply_architecture_preset(self, preset_id: str) -> dict[str, Any]:
+        arch = self.get_model_architecture(cached=False)
+        target = next((p for p in (arch.get("presets") or []) if p.get("id") == preset_id), None)
+        if not target:
+            raise ValueError("unknown preset")
+        for role_key, field in (("router_search", "router"), ("main_reasoning", "main"), ("vision", "vision")):
+            val = target.get(field)
+            if val:
+                self.set_model_role(role_key, str(val))
+        updated = self.get_model_architecture(cached=False)
+        updated["message_zh"] = f"已套用「{target['title_zh']}」并持久化保存"
+        updated["message_en"] = f"Applied {target['title_en']}"
+        return updated
 
     def _call_small_router_json(self, system_msg: str, user_msg: str, timeout: int = 35) -> tuple[dict[str, Any] | None, str | None, int]:
         """Calls the lightweight router_search small model with fast no-think JSON mode and 15m co-resident keep_alive."""
@@ -3452,6 +3638,8 @@ class SparkState:
             m_tag = re.search(r"(hf\.co/[a-zA-Z0-9._:/-]+|[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+)", p)
             if m_tag:
                 resolved_tag = m_tag.group(1)
+            elif any(k in lower for k in ("wepocket", "wepm", "webb", "微信口袋")):
+                resolved_tag = "hf.co/tencent/WePocketModel1.0-2B-GGUF:Q4_K_M"
             elif any(k in lower for k in ("腾讯", "混元", "hunyuan")):
                 if "4b" in lower:
                     resolved_tag = "hf.co/bartowski/tencent_Hunyuan-4B-Instruct-GGUF:Q4_K_M"
@@ -4079,7 +4267,10 @@ class SparkState:
                             tps = round(float(timings["predicted_per_second"]), 1)
                 self._llama_last_used_ts = time.time()
             else:
-                self._stop_llama_server()
+                # Auto VRAM mutex protection: only release llama-server (25GB Qwen4) before loading heavy >=10GB Ollama model (e.g. 16.5GB Vision),
+                # keeping small <=6GB router co-resident alongside Qwen4!
+                if float(model_entry.get("size_gb") or 99.0) >= 10.0:
+                    self._stop_llama_server()
                 user_msg: dict[str, Any] = {"role": "user", "content": prompt}
                 if images_b64:
                     user_msg["images"] = images_b64
@@ -5428,6 +5619,20 @@ def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
                 try:
                     res = state.start_model_pull(model_tag)
                     self._send_json(202, res)
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if path == "/v1/models/pull/cancel":
+                res = state.cancel_model_pull()
+                self._send_json(200, res)
+                return
+
+            if path == "/v1/models/architecture/apply":
+                preset_id = str(body.get("preset_id") or "").strip()
+                try:
+                    res = state.apply_architecture_preset(preset_id)
+                    self._send_json(200, res)
                 except ValueError as exc:
                     self._send_json(400, {"error": str(exc)})
                 return

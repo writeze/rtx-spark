@@ -314,8 +314,22 @@ struct ModelVRAMBudget: Decodable {
     let main_gb: Double?
     let vision_gb: Double?
     let combined_gb: Double?
+    let all_three_gb: Double?
     let total_gb: Double?
     let headroom_gb: Double?
+}
+
+struct ArchPresetItem: Decodable, Identifiable {
+    let id: String
+    let title_zh: String
+    let title_en: String
+    let router: String?
+    let main: String?
+    let vision: String?
+    let peak_vram_gb: Double?
+    let strategy_zh: String
+    let strategy_en: String
+    let active: Bool?
 }
 
 struct ArchTestStage: Decodable, Identifiable {
@@ -339,6 +353,12 @@ struct ArchTestState: Decodable {
 struct ModelOrgSummary: Decodable {
     let co_resident_ok: Bool?
     let has_dedicated_small_router: Bool?
+    let vram_strategy: String?
+    let vram_strategy_zh: String?
+    let vram_strategy_en: String?
+    let vram_policy_zh: String?
+    let vram_policy_en: String?
+    let presets: [ArchPresetItem]?
     let vram_budget: ModelVRAMBudget?
     let roles: ModelOrgRoles?
     let last_test: ArchTestState?
@@ -656,6 +676,7 @@ class SparkStore: ObservableObject {
     @Published var selfCheckingModels: Bool = false
     @Published var testingArchitecture: Bool = false
     @Published var dropTargetedRole: String? = nil
+    @Published var hoveringTrafficLights: Bool = false
     @Published var customPullTag: String = ""
     @Published var isPageExpanded: Bool = false
     @Published var isWideDrawer: Bool = false
@@ -1223,6 +1244,38 @@ class SparkStore: ObservableObject {
 
     func resetAllModelRoles() {
         assignModelRole(role: "reset_all", model: nil)
+    }
+
+    func applyArchitecturePreset(presetId: String) {
+        if !connected || useDemoMode {
+            showToast(l10n.t("演示模式：已切换架构方案", "Demo: applied architecture plan"))
+            return
+        }
+        guard let req = makeRequest("/v1/models/architecture/apply", method: "POST", body: ["preset_id": presetId], timeout: 15) else { return }
+        Task {
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let msg = obj[self.lang == .zh ? "message_zh" : "message_en"] as? String {
+                self.showToast(msg)
+            }
+            self.refreshNow()
+        }
+    }
+
+    func cancelModelPull() {
+        if !connected || useDemoMode {
+            showToast(l10n.t("演示模式：已取消拉取", "Demo: cancelled pull"))
+            return
+        }
+        guard let req = makeRequest("/v1/models/pull/cancel", method: "POST", body: [:], timeout: 10) else { return }
+        Task {
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let msg = obj[self.lang == .zh ? "message_zh" : "message_en"] as? String {
+                self.showToast(msg)
+            }
+            self.refreshNow()
+        }
     }
 
     func runArchitecturePipelineTest() {
@@ -2302,6 +2355,57 @@ struct SparkThinkingPulse: View {
     }
 }
 
+// MARK: - Native-Style macOS Traffic Lights + Title-Bar-Only Window Drag Handle
+struct MacTrafficLights: View {
+    @ObservedObject var store: SparkStore
+    var onClose: () -> Void
+    var onMinimize: () -> Void
+    var onZoom: () -> Void
+
+    private func dot(fill: Color, rim: Color, glyph: String, helpText: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [fill.opacity(0.92), fill],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .overlay(Circle().strokeBorder(rim, lineWidth: 0.7))
+                if store.hoveringTrafficLights {
+                    Image(systemName: glyph)
+                        .font(.system(size: 7.2, weight: .bold))
+                        .foregroundColor(Color.black.opacity(0.62))
+                }
+            }
+            .frame(width: 12, height: 12)
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            dot(fill: Color(hex: 0xFF5F57), rim: Color(hex: 0xE0443E), glyph: "xmark", helpText: "隐藏到菜单栏", action: onClose)
+            dot(fill: Color(hex: 0xFEBC2E), rim: Color(hex: 0xDEA123), glyph: "minus", helpText: "收起 / 最小化", action: onMinimize)
+            dot(fill: Color(hex: 0x28C840), rim: Color(hex: 0x1AAB29), glyph: "arrow.up.left.and.arrow.down.right", helpText: "展开 / 切换宽窄", action: onZoom)
+        }
+        .onHover { store.hoveringTrafficLights = $0 }
+    }
+}
+
+struct WindowTitleDragHandle: NSViewRepresentable {
+    final class DragView: NSView {
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+    func makeNSView(context: Context) -> NSView { DragView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
 struct ModelPickerMenu: View {
     @ObservedObject var store: SparkStore
     var compact: Bool = true
@@ -2315,7 +2419,7 @@ struct ModelPickerMenu: View {
             if active.isEmpty { return "Ollama" }
             let base = String(active.split(separator: "/").last ?? Substring(active))
             let stem = String(base.split(separator: ":").first ?? Substring(base))
-            return compact ? String(stem.prefix(16)) : active
+            return compact ? String(stem.prefix(14)) : active
         }()
         let runnable = (store.inventory.windows + store.inventory.wsl).filter { $0.runnable ?? ($0.location == "ollama") }
 
@@ -2335,19 +2439,14 @@ struct ModelPickerMenu: View {
                 }
             }
         } label: {
-            HStack(spacing: 3) {
-                Text(shortLabel)
-                    .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold))
-                    .foregroundColor(c.ink)
-                    .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundColor(c.muted)
-            }
-            .padding(.horizontal, Space.s2)
-            .frame(height: compact ? 22 : 26)
-            .background(Capsule().fill(c.pillSubtleFill))
-            .overlay(Capsule().strokeBorder(c.slotBorder, lineWidth: 0.8))
+            Text(shortLabel)
+                .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold))
+                .foregroundColor(c.ink)
+                .lineLimit(1)
+                .padding(.horizontal, Space.s2)
+                .frame(height: compact ? 22 : 26)
+                .background(Capsule().fill(c.pillSubtleFill))
+                .overlay(Capsule().strokeBorder(c.slotBorder, lineWidth: 0.8))
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -2360,6 +2459,8 @@ struct ExpandedWidgetView: View {
     @ObservedObject var store: SparkStore
     var useLiveBlur: Bool = true
     var onOpenDetail: () -> Void
+    var onHide: (() -> Void)? = nil
+    var onMinimize: (() -> Void)? = nil
     var onMenu: () -> Void
 
     var body: some View {
@@ -2378,19 +2479,51 @@ struct ExpandedWidgetView: View {
             }
             return l.t("Ollama", "Ollama")
         }()
+        let pullActive = s.model_pull?.running == true
+        let selfCheckActive = s.self_check?.running == true
+        let archTestActive = s.model_org?.last_test?.running == true
+        let stressActive = s.stress_state?.active == true
+        let taskRunning = s.primary_task?.status == "running"
+
+        let activeHeadline: String = {
+            if pullActive {
+                let tag = String((s.model_pull?.model ?? "").split(separator: "/").last ?? "")
+                let pct = s.model_pull?.percent ?? 0
+                return l.t("拉取模型 \(pct)% · \(tag)", "Pulling \(pct)% · \(tag)")
+            }
+            if selfCheckActive {
+                return l.t("模型自检 \(s.self_check?.done ?? 0)/\(s.self_check?.total ?? 0)", "Self-Check \(s.self_check?.done ?? 0)/\(s.self_check?.total ?? 0)")
+            }
+            if archTestActive {
+                return l.t("三层架构联调中…", "Testing 3-tier pipeline…")
+            }
+            if stressActive {
+                return l.t("运行中 · \(s.stress_state?.target_name ?? "双烤压测")", "Active · \(s.stress_state?.target_name ?? "Stress")")
+            }
+            return l.t(s.headline_zh, s.headline_en)
+        }()
 
         LiquidGlassShell(
             width: 420, height: 200, cornerRadius: Radius.widget,
-            tint: offline ? c.error.opacity(0.08) : (waiting ? Color(hex: 0xF59E0B).opacity(0.10) : Color.clear),
+            tint: offline ? c.error.opacity(0.08) : (waiting || stressActive ? Color(hex: 0xF59E0B).opacity(0.10) : Color.clear),
             isDark: store.isDarkTheme,
             useLiveBlur: useLiveBlur
         ) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .center, spacing: Space.s2) {
-                    StatusGlyph(state: offline ? "offline" : (waiting ? "waiting" : s.node_state), size: 16, isDark: store.isDarkTheme)
+                    if useLiveBlur {
+                        MacTrafficLights(
+                            store: store,
+                            onClose: { onHide?() },
+                            onMinimize: { onMinimize?() ?? onHide?() },
+                            onZoom: onOpenDetail
+                        )
+                    } else {
+                        StatusGlyph(state: offline ? "offline" : (waiting ? "waiting" : s.node_state), size: 16, isDark: store.isDarkTheme)
+                    }
                     HStack(spacing: Space.s1) {
                         Text(s.device_name)
-                            .font(.system(size: 15, weight: .semibold)).foregroundColor(c.ink)
+                            .font(.system(size: 14.5, weight: .semibold)).foregroundColor(c.ink)
                         if let vd = s.virtual_desktop {
                             let modeLabel: String = {
                                 if vd.remote_control_active { return l.t("ToDesk 远控", "ToDesk") }
@@ -2400,10 +2533,10 @@ struct ExpandedWidgetView: View {
                                 return l.t("无屏模式", "Headless")
                             }()
                             Text(modeLabel)
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundColor(vd.remote_control_active ? c.warningBadgeFg : c.ink)
-                                .padding(.horizontal, Space.s2)
-                                .frame(height: 20)
+                                .padding(.horizontal, 7)
+                                .frame(height: 19)
                                 .background(Capsule().fill(vd.remote_control_active ? c.warningBadgeFill : c.pillSubtleFill))
                         }
                     }
@@ -2411,32 +2544,53 @@ struct ExpandedWidgetView: View {
                     HStack(spacing: Space.s2) {
                         if offline {
                             Text(l.t("已离线", "Offline"))
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundColor(store.isDarkTheme ? Color.white : c.error)
                                 .padding(.horizontal, Space.s2)
                                 .frame(height: 20)
                                 .background(Capsule().fill(c.error.opacity(store.isDarkTheme ? 0.38 : 0.14)))
+                        } else if pullActive {
+                            Button(action: {
+                                store.activeTab = 2
+                                onOpenDetail()
+                            }) {
+                                Text(l.t("拉取 \(s.model_pull?.percent ?? 0)%", "Pull \(s.model_pull?.percent ?? 0)%"))
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(c.accentFg)
+                                    .padding(.horizontal, Space.s2)
+                                    .frame(height: 20)
+                                    .background(Capsule().fill(c.primary))
+                            }.buttonStyle(.plain)
+                        } else if stressActive {
+                            Button(action: onOpenDetail) {
+                                Text(l.t("双烤中", "Stress"))
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(c.warningBadgeFg)
+                                    .padding(.horizontal, Space.s2)
+                                    .frame(height: 20)
+                                    .background(Capsule().fill(c.warningBadgeFill))
+                            }.buttonStyle(.plain)
                         } else if waiting {
                             Button(action: onOpenDetail) {
                                 Text(l.t("需放行 \(s.pending_access_count ?? 1)", "\(s.pending_access_count ?? 1) Pending"))
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundColor(c.warningBadgeFg)
                                     .padding(.horizontal, Space.s2)
                                     .frame(height: 20)
                                     .background(Capsule().fill(c.warningBadgeFill))
                             }.buttonStyle(.plain)
-                        } else if s.inference?.attention_needed == true {
+                        } else if taskRunning || selfCheckActive || archTestActive {
                             Button(action: onOpenDetail) {
-                                Text(l.t("模型需关注", "Model Drift"))
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(c.warningBadgeFg)
+                                Text(l.t("进行中", "Working"))
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(c.accentFg)
                                     .padding(.horizontal, Space.s2)
                                     .frame(height: 20)
-                                    .background(Capsule().fill(c.warningBadgeFill))
+                                    .background(Capsule().fill(c.primary))
                             }.buttonStyle(.plain)
                         } else {
                             Text(l.t("无需关注", "All Calm"))
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: 10.5, weight: .medium))
                                 .foregroundColor(c.muted)
                                 .padding(.horizontal, Space.s2)
                                 .frame(height: 20)
@@ -2448,10 +2602,6 @@ struct ExpandedWidgetView: View {
                                     .font(.system(size: 11.5, weight: .medium)).foregroundColor(c.muted)
                             }.buttonStyle(.plain).help(l.t("切换浅色 / 深色配色", "Toggle Light / Dark theme"))
                         }
-                        Button(action: onOpenDetail) {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.system(size: 12, weight: .medium)).foregroundColor(c.muted)
-                        }.buttonStyle(.plain).help(l.t("展开控制台", "Expand Console"))
                         Button(action: onMenu) {
                             Image(systemName: "ellipsis.circle")
                                 .font(.system(size: 14)).foregroundColor(c.muted)
@@ -2465,16 +2615,21 @@ struct ExpandedWidgetView: View {
                     VStack(alignment: .leading, spacing: Space.s2) {
                         VStack(alignment: .leading, spacing: Space.s1) {
                             HStack(spacing: Space.s2) {
-                                Text(l.t(s.headline_zh, s.headline_en))
-                                    .font(.system(size: 14, weight: .medium))
-                                    .foregroundColor(offline ? c.error : c.ink)
+                                if pullActive || selfCheckActive || archTestActive || taskRunning || stressActive {
+                                    Circle()
+                                        .fill(stressActive ? c.warning : c.primary)
+                                        .frame(width: 7, height: 7)
+                                }
+                                Text(activeHeadline)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundColor(offline ? c.error : (pullActive || taskRunning ? c.primaryBright : c.ink))
                                     .lineLimit(1)
-                                if let count = s.primary_task?.results?.count, count > 0 {
+                                if !pullActive, let count = s.primary_task?.results?.count, count > 0 {
                                     Text(l.t("\(count) 片段", "\(count) clips"))
-                                        .font(.system(size: 11, weight: .semibold))
+                                        .font(.system(size: 10.5, weight: .semibold))
                                         .foregroundColor(c.accentFg)
                                         .padding(.horizontal, Space.s2)
-                                        .frame(height: 20)
+                                        .frame(height: 19)
                                         .background(Capsule().fill(c.primary))
                                 }
                             }
@@ -2489,19 +2644,56 @@ struct ExpandedWidgetView: View {
                                 .lineLimit(1)
                         }
 
-                        if let pt = s.primary_task {
+                        // Clear live progress bar ONLY when an activity is genuinely running; otherwise show live process strip!
+                        if pullActive {
+                            let pct = Double(s.model_pull?.percent ?? 0) / 100.0
+                            GeometryReader { g in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(c.barTrack)
+                                    Capsule().fill(c.primary).frame(width: max(8, g.size.width * CGFloat(pct)))
+                                }
+                            }
+                            .frame(height: 5)
+                        } else if selfCheckActive, let tot = s.self_check?.total, tot > 0 {
+                            let ratio = Double(s.self_check?.done ?? 0) / Double(tot)
+                            GeometryReader { g in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(c.barTrack)
+                                    Capsule().fill(c.primary).frame(width: max(8, g.size.width * CGFloat(ratio)))
+                                }
+                            }
+                            .frame(height: 5)
+                        } else if taskRunning, let pt = s.primary_task {
                             HStack(spacing: Space.s1) {
                                 ForEach(0..<max(1, pt.step_total), id: \.self) { i in
                                     RoundedRectangle(cornerRadius: Radius.segment, style: .continuous)
                                         .fill(i < pt.step_index ? c.primary : c.barTrack)
-                                        .frame(height: 4)
+                                        .frame(height: 5)
+                                }
+                            }
+                        } else if let procs = s.external_processes, !procs.isEmpty {
+                            let procNames = Array(NSOrderedSet(array: procs.map { $0.name }).array as? [String] ?? []).prefix(4)
+                            HStack(spacing: 4) {
+                                Text(l.t("进程", "Procs"))
+                                    .font(.system(size: 10, weight: .semibold)).foregroundColor(c.disabled)
+                                ForEach(Array(procNames), id: \.self) { pname in
+                                    Text(pname)
+                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                        .foregroundColor(c.body)
+                                        .padding(.horizontal, 6).frame(height: 17)
+                                        .background(Capsule().fill(c.pillFill))
                                 }
                             }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
-                    .onTapGesture { onOpenDetail() }
+                    .onTapGesture {
+                        if pullActive || selfCheckActive || archTestActive {
+                            store.activeTab = 2
+                        }
+                        onOpenDetail()
+                    }
 
                     VStack(alignment: .trailing, spacing: Space.s1) {
                         PeakBarsView(points: s.waveform ?? [], isDark: store.isDarkTheme)
@@ -2583,6 +2775,8 @@ struct ExpandedWidgetView: View {
 // MARK: - Unified Single Morphing Window (Collapsed 2:1 Widget <-> Expanded Full Page)
 struct UnifiedSparkWindowView: View {
     @ObservedObject var store: SparkStore
+    var onHide: () -> Void
+    var onShowCompact: () -> Void
     var onMenu: () -> Void
 
     var body: some View {
@@ -2591,6 +2785,7 @@ struct UnifiedSparkWindowView: View {
                 store: store,
                 useLiveBlur: true,
                 onClose: { store.setPageExpanded(false) },
+                onHide: onHide,
                 onMenu: onMenu
             )
             .onDrop(of: [.fileURL], isTargeted: nil) { providers in
@@ -2609,6 +2804,8 @@ struct UnifiedSparkWindowView: View {
                 store: store,
                 useLiveBlur: true,
                 onOpenDetail: { store.setPageExpanded(true) },
+                onHide: onHide,
+                onMinimize: onShowCompact,
                 onMenu: onMenu
             )
         }
@@ -2620,6 +2817,7 @@ struct DetailDrawerView: View {
     @ObservedObject var store: SparkStore
     var useLiveBlur: Bool = true
     var onClose: () -> Void
+    var onHide: (() -> Void)? = nil
     var onMenu: (() -> Void)? = nil
 
     var body: some View {
@@ -2639,12 +2837,22 @@ struct DetailDrawerView: View {
             tint: Color.clear, surfaceStyle: .frostedDrawer, isDark: store.isDarkTheme, useLiveBlur: useLiveBlur
         ) {
             VStack(alignment: .leading, spacing: Space.s3) {
-                // Integrated Widget Status Strip + Window Controls (Zero misalignment, single unified window)
+                // Integrated Header with Native macOS Traffic Lights + Title-Bar-Only Window Drag (body stays 100% free for drag & drop!)
                 VStack(alignment: .leading, spacing: Space.s1) {
                     HStack(spacing: Space.s2) {
-                        StatusGlyph(state: offline ? "offline" : ((s.pending_access_count ?? 0) > 0 ? "waiting" : s.node_state), size: 16, isDark: store.isDarkTheme)
+                        if useLiveBlur {
+                            MacTrafficLights(
+                                store: store,
+                                onClose: { onHide?() ?? onClose() },
+                                onMinimize: onClose,
+                                onZoom: { store.toggleWideDrawer() }
+                            )
+                            .padding(.trailing, 2)
+                        } else {
+                            StatusGlyph(state: offline ? "offline" : ((s.pending_access_count ?? 0) > 0 ? "waiting" : s.node_state), size: 16, isDark: store.isDarkTheme)
+                        }
                         Text(s.device_name)
-                            .font(.system(size: 15.5, weight: .semibold)).foregroundColor(c.ink)
+                            .font(.system(size: 15, weight: .semibold)).foregroundColor(c.ink)
                         if let vd = s.virtual_desktop {
                             let modeLabel: String = {
                                 if vd.remote_control_active { return l.t("ToDesk 远控", "ToDesk") }
@@ -2685,17 +2893,6 @@ struct DetailDrawerView: View {
                                         .background(Capsule().fill(c.pillFill))
                                 }.buttonStyle(.plain).help(l.t("放大字号", "Larger text"))
                             }
-                            Button(action: { store.toggleWideDrawer() }) {
-                                HStack(spacing: 3) {
-                                    Image(systemName: store.isWideDrawer ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                                        .font(.system(size: 10, weight: .semibold))
-                                    Text(store.isWideDrawer ? l.t("标准", "Std") : l.t("加宽", "Wide"))
-                                        .font(.system(size: 11, weight: .semibold))
-                                }
-                                .foregroundColor(c.ink)
-                                .padding(.horizontal, Space.s2).frame(height: 24)
-                                .background(Capsule().fill(c.pillFill))
-                            }.buttonStyle(.plain).help(l.t("原地加宽窗口（锚定左上角不漂移）", "Widen in place"))
                         }
                         Button(action: { store.setLanguage(store.lang == .zh ? .en : .zh) }) {
                             Text(store.lang == .zh ? "EN" : "中文")
@@ -2736,13 +2933,20 @@ struct DetailDrawerView: View {
                                 .monospacedDigit()
                                 .foregroundColor(c.muted)
                             Spacer()
-                            Text(l.t(s.headline_zh, s.headline_en))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundColor(offline ? c.error : c.primaryBright)
-                                .lineLimit(1)
+                            if s.model_pull?.running == true {
+                                Text(l.t("拉取中 \(s.model_pull?.percent ?? 0)%", "Pulling \(s.model_pull?.percent ?? 0)%"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundColor(c.primary)
+                            } else {
+                                Text(l.t(s.headline_zh, s.headline_en))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundColor(offline ? c.error : c.primaryBright)
+                                    .lineLimit(1)
+                            }
                         }
                     }
                 }
+                .background(Group { if useLiveBlur { WindowTitleDragHandle() } })
 
                 // Segmented 3 Tabs
                 HStack(spacing: Space.s2) {
@@ -3716,8 +3920,99 @@ struct DetailDrawerView: View {
                     }.buttonStyle(.plain)
                 }
 
-                Text(l.t("把下方任意模型卡片拖入对应层位即可编排分工（层位间也可互拖）；拖入「主力推理」立即生效为当前对话模型。", "Drag any model card below into a tier slot (or drag between slots). Dropping into Main Reasoning sets the active chat model immediately."))
-                    .font(.system(size: 11.5)).foregroundColor(c.muted)
+                // Parallel 2-Plan Architecture Comparison + 48GB VRAM Visual Partition Bar
+                if let presets = org.presets, !presets.isEmpty {
+                    HStack(alignment: .top, spacing: Space.s2) {
+                        ForEach(presets) { p in
+                            let isCur = p.active == true
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 4) {
+                                    Text(l.lang == .zh ? p.title_zh : p.title_en)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(c.ink)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 2)
+                                    Button(action: { store.applyArchitecturePreset(presetId: p.id) }) {
+                                        Text(isCur ? l.t("使用中", "Active") : l.t("套用", "Use"))
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundColor(isCur ? c.accentFg : c.ink)
+                                            .padding(.horizontal, 6).frame(height: 18)
+                                            .background(Capsule().fill(isCur ? c.primary : c.pillFill))
+                                    }.buttonStyle(.plain)
+                                }
+                                Text(l.lang == .zh ? p.strategy_zh : p.strategy_en)
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(c.muted)
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(Space.s2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
+                                    .fill(c.subCardFill)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
+                                            .strokeBorder(isCur ? c.primary : c.subCardBorder, lineWidth: isCur ? 1.2 : 0.8)
+                                    )
+                            )
+                        }
+                    }
+                }
+
+                if let vb = org.vram_budget, let tot = vb.total_gb, tot > 0 {
+                    let rGb = vb.router_gb ?? 0
+                    let mGb = vb.main_gb ?? 0
+                    let vGb = vb.vision_gb ?? 0
+                    let isAllRes = org.vram_strategy == "all_resident"
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(l.t("显存分配与调度策略", "VRAM Allocation & Policy"))
+                                .font(.system(size: 11, weight: .semibold)).foregroundColor(c.muted)
+                            Spacer()
+                            if let stText = l.lang == .zh ? org.vram_strategy_zh : org.vram_strategy_en {
+                                Text(stText)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(isAllRes ? c.success : c.primaryBright)
+                            }
+                        }
+                        GeometryReader { geo in
+                            let w = max(1, geo.size.width)
+                            let rw = min(w * 0.25, w * CGFloat(max(0, rGb + 0.4) / tot))
+                            let mw = min(w - rw, w * CGFloat(max(0, mGb) / tot))
+                            let vw = isAllRes ? min(max(0, w - rw - mw), w * CGFloat(max(0, vGb) / tot)) : 0
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(c.barTrack)
+                                HStack(spacing: 1.5) {
+                                    if rw > 1 { RoundedRectangle(cornerRadius: 3).fill(c.success).frame(width: max(6, rw)) }
+                                    if mw > 1 { RoundedRectangle(cornerRadius: 3).fill(c.primary).frame(width: max(6, mw)) }
+                                    if vw > 1 { RoundedRectangle(cornerRadius: 3).fill(c.warning).frame(width: max(6, vw)) }
+                                }
+                                .clipShape(Capsule())
+                            }
+                        }
+                        .frame(height: 7)
+                        HStack(spacing: Space.s2) {
+                            Text(String(format: l.t("● ①小模型 %.1fG", "● Router %.1fG"), rGb + 0.4))
+                                .font(.system(size: 10)).foregroundColor(c.success)
+                            Text(String(format: l.t("● ②主力 %.1fG", "● Main %.1fG"), mGb))
+                                .font(.system(size: 10)).foregroundColor(c.primary)
+                            Text(String(format: l.t("● ③视觉 %.1fG (%@)", "● Vision %.1fG (%@)"), vGb, isAllRes ? l.t("同驻", "resident") : l.t("互斥热切", "swap")))
+                                .font(.system(size: 10)).foregroundColor(c.warning)
+                        }
+                        if let pol = l.lang == .zh ? org.vram_policy_zh : org.vram_policy_en, !pol.isEmpty {
+                            Text(pol)
+                                .font(.system(size: 10.5))
+                                .foregroundColor(c.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(Space.s2)
+                    .background(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).fill(c.codeFill))
+                }
+
+                Text(l.t("按住下方模型卡片直接拖入层位编排（拖顶部标题栏可移动窗口，拖卡片不再带走页面）。", "Drag model cards below into any tier (drag top header bar to move window)."))
+                    .font(.system(size: 11)).foregroundColor(c.muted)
                     .fixedSize(horizontal: false, vertical: true)
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -3992,12 +4287,12 @@ struct DetailDrawerView: View {
                 .font(.system(size: 11.5)).foregroundColor(c.muted)
 
             let presets: [(String, String)] = [
+                ("hf.co/tencent/WePocketModel1.0-2B-GGUF:Q4_K_M", l.t("腾讯 WePocketModel 2B · 三合一", "Tencent WePocket 2B · All-in-1")),
                 ("hf.co/bartowski/tencent_Hunyuan-1.8B-Instruct-GGUF:Q4_K_M", l.t("腾讯混元 1.8B · 1.2G 检索路由", "Tencent Hunyuan 1.8B · Router")),
                 ("hf.co/bartowski/tencent_Hunyuan-4B-Instruct-GGUF:Q4_K_M", l.t("腾讯混元 4B · 2.6G 搜索智能体", "Tencent Hunyuan 4B · Search")),
                 ("qwen3:4b", l.t("qwen3:4b · 2.5G 极速", "qwen3:4b · 2.5G Fast")),
                 ("qwen2.5vl:7b", l.t("qwen2.5vl:7b · 6G 看图", "qwen2.5vl:7b · 6G Vision")),
                 ("gemma3:4b", l.t("gemma3:4b · 3.3G 多模态", "gemma3:4b · 3.3G Multimodal")),
-                ("qwen2.5-coder:7b", l.t("qwen2.5-coder:7b · 代码", "qwen2.5-coder:7b · Code")),
             ]
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: Space.s2)], alignment: .leading, spacing: Space.s2) {
                 ForEach(presets, id: \.0) { tag, label in
@@ -4042,18 +4337,41 @@ struct DetailDrawerView: View {
                         store.customPullTag = ""
                         store.pullModel(tag: tag)
                     }
-                pillAction(s.model_pull?.running == true ? l.t("拉取中…", "Pulling…") : l.t("拉取安装", "Pull"), accent: true) {
-                    let tag = store.customPullTag
-                    store.customPullTag = ""
-                    store.pullModel(tag: tag)
+                if s.model_pull?.running == true {
+                    Button(action: { store.cancelModelPull() }) {
+                        Text(l.t("取消拉取", "Cancel Pull"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, Space.s3).frame(height: 28)
+                            .background(Capsule().fill(c.error))
+                    }.buttonStyle(.plain)
+                } else {
+                    pillAction(l.t("拉取安装", "Pull"), accent: true) {
+                        let tag = store.customPullTag
+                        store.customPullTag = ""
+                        store.pullModel(tag: tag)
+                    }
                 }
             }
 
             if let mp = s.model_pull, (mp.running == true || (mp.message_zh?.isEmpty == false)) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(l.t(mp.message_zh ?? "", mp.message_en ?? ""))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(mp.status == "failed" ? c.error : c.primaryBright)
+                    HStack(spacing: Space.s2) {
+                        Text(l.t(mp.message_zh ?? "", mp.message_en ?? ""))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(mp.status == "failed" ? c.error : (mp.status == "cancelled" ? c.warning : c.primaryBright))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        if mp.running == true {
+                            Button(action: { store.cancelModelPull() }) {
+                                Text(l.t("打断", "Stop"))
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(c.error)
+                                    .padding(.horizontal, 7).frame(height: 20)
+                                    .background(Capsule().fill(c.error.opacity(0.14)))
+                            }.buttonStyle(.plain)
+                        }
+                    }
                     if mp.running == true {
                         ProgressView(value: Double(mp.percent ?? 0), total: 100.0)
                             .tint(c.primary)
@@ -4112,8 +4430,15 @@ func makeSparkMenuBarIcon() -> NSImage {
 
 // MARK: - Floating Draggable Borderless Liquid Glass Panel
 class GlassPanel: NSPanel {
+    var allowBackgroundDrag: Bool = true
     override var canBecomeKey: Bool { true }
-    override func mouseDown(with event: NSEvent) { performDrag(with: event) }
+    override func mouseDown(with event: NSEvent) {
+        if allowBackgroundDrag {
+            performDrag(with: event)
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
 }
 
 // MARK: - App Delegate
@@ -4194,6 +4519,9 @@ class AppController: NSObject, NSApplicationDelegate {
 
     func morphMainPanel(expanded: Bool, wide: Bool) {
         guard let p = mainPanel else { return }
+        // Disable full-window background drag when expanded so dragging model cards or selecting text never drags the window!
+        p.isMovableByWindowBackground = !expanded
+        p.allowBackgroundDrag = !expanded
         let newSize: NSSize = expanded
             ? (wide ? NSSize(width: 660, height: 640) : NSSize(width: 520, height: 640))
             : NSSize(width: 420, height: 200)
@@ -4231,8 +4559,18 @@ class AppController: NSObject, NSApplicationDelegate {
             ? (store.isWideDrawer ? NSSize(width: 660, height: 640) : NSSize(width: 520, height: 640))
             : NSSize(width: 420, height: 200)
         let p = makePanel(id: "main", size: sz, offsetY: 24, root:
-            UnifiedSparkWindowView(store: store, onMenu: { [weak self] in self?.openMenu() })
+            UnifiedSparkWindowView(
+                store: store,
+                onHide: { [weak self] in self?.mainPanel?.orderOut(nil) },
+                onShowCompact: { [weak self] in
+                    self?.mainPanel?.orderOut(nil)
+                    self?.showCompact()
+                },
+                onMenu: { [weak self] in self?.openMenu() }
+            )
         )
+        p.isMovableByWindowBackground = !store.isPageExpanded
+        p.allowBackgroundDrag = !store.isPageExpanded
         mainPanel = p
         p.orderFrontRegardless()
     }

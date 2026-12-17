@@ -532,7 +532,7 @@ class TestSparkDaemon(unittest.TestCase):
         self.assertEqual(code_rst, 200)
         self.assertFalse(reset_arch["roles"]["router_search"]["pinned"])
 
-        # 3. Natural-language Tencent Hunyuan 1.8B small model pull resolves verified hf.co GGUF tag
+        # 3. Natural-language Tencent Hunyuan & WePocketModel pull resolve verified hf.co GGUF tags + pull cancel works
         code_plan, planned = self._req("/v1/plan", "POST", {"prompt": "帮我拉取腾讯混元 1.8B 小模型负责搜索"})
         self.assertEqual(code_plan, 200)
         self.assertEqual(planned["spec"]["type"], "model_pull")
@@ -540,6 +540,18 @@ class TestSparkDaemon(unittest.TestCase):
             planned["spec"]["conditions"]["model"],
             "hf.co/bartowski/tencent_Hunyuan-1.8B-Instruct-GGUF:Q4_K_M",
         )
+        code_wp, planned_wp = self._req("/v1/plan", "POST", {"prompt": "拉取腾讯 WePocketModel 小模型"})
+        self.assertEqual(code_wp, 200)
+        self.assertEqual(
+            planned_wp["spec"]["conditions"]["model"],
+            "hf.co/tencent/WePocketModel1.0-2B-GGUF:Q4_K_M",
+        )
+        self._req("/v1/models/pull", "POST", {"model": "qwen3:4b"})
+        code_c, c_res = self._req("/v1/models/pull/cancel", "POST", {})
+        self.assertEqual(code_c, 200)
+        self.assertFalse(c_res["running"])
+        self.assertEqual(c_res["status"], "cancelled")
+        self.assertIn("vram_strategy", arch)
 
         # 4. Live 3-stage architecture pipeline test completes cleanly
         code_test, started = self._req("/v1/models/architecture/test", "POST", {})
