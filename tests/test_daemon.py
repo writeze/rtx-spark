@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
@@ -187,12 +188,15 @@ class TestSparkDaemon(unittest.TestCase):
             self.assertEqual(manifest["short_name"], "RTX Spark")
 
     def test_three_stage_command_plan_and_desktop_screenshot(self) -> None:
-        # 1. Dry-run NL -> Intermediate SSH Command plan
+        # 1. Dry-run NL -> Honest command plan (no fake ssh rtx-spark / spark-exec placeholder)
         code, planned = self._req("/v1/plan", "POST", {"prompt": "截一张当前桌面图"})
         self.assertEqual(code, 200)
         plan = planned["command_plan"]
         self.assertEqual(plan["natural_language"], "截一张当前桌面图")
-        self.assertIn("ssh rtx-spark", plan["intermediate_command"])
+        self.assertNotIn("ssh rtx-spark", plan["intermediate_command"])
+        self.assertNotIn("spark-exec", plan["intermediate_command"])
+        self.assertEqual(plan["channel"], "local")
+        self.assertTrue(plan["intermediate_command"])
         self.assertEqual(plan["risk_level"], "read_only")
 
         # 2. One-click virtual desktop screenshot endpoint returns a valid PNG
@@ -221,7 +225,8 @@ class TestSparkDaemon(unittest.TestCase):
         _, summary = self._req("/v1/summary")
         self.assertIsNotNone(summary["virtual_desktop"].get("latest_screenshot"))
 
-    def test_ssh_monitor_payload_parsing_and_get_plan(self) -> None:
+    @mock.patch("spark_daemon.platform.system", return_value="Darwin")
+    def test_ssh_monitor_payload_parsing_and_get_plan(self, _system) -> None:
         raw_clixml = (
             "#< CLIXML\n"
             '{"w":1.2,"t":27.44,"g":0,"mem":936,"total":49152,'
@@ -291,7 +296,12 @@ class TestSparkDaemon(unittest.TestCase):
 
         # 3. Controlled shell_exec executes cleanly when allow_exec=True
         t_cmd, _ = st_exec.submit_task({"prompt": "cmd: echo SPARK_EXEC_OK"})
-        time.sleep(0.25)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            with st_exec.lock:
+                if st_exec.tasks[t_cmd["id"]]["status"] in ("completed", "failed", "blocked"):
+                    break
+            time.sleep(0.05)
         done_cmd = st_exec.tasks[t_cmd["id"]]
         self.assertEqual(done_cmd["status"], "completed")
         self.assertEqual(done_cmd["command_plan"]["execution"]["exit_code"], 0)
@@ -309,11 +319,12 @@ class TestSparkDaemon(unittest.TestCase):
         # 5. Natural Chinese desktop check routes to desktop_screenshot & never fabricates PNG in real mode
         spec_desk = st_ro.parse_prompt_to_task("帮我看一下 现在桌面怎么样了")
         self.assertEqual(spec_desk["type"], "desktop_screenshot")
-        shot_real = st_ro.capture_virtual_desktop_screenshot()
+        with mock.patch("spark_daemon.platform.system", return_value="Darwin"):
+            shot_real = st_ro.capture_virtual_desktop_screenshot()
+            vd_real = st_ro.prepare_virtual_desktop()
         self.assertFalse(shot_real["ok"])
         self.assertIsNone(shot_real["url"])
         self.assertEqual(shot_real["error"], "needs_rtx_deploy")
-        vd_real = st_ro.prepare_virtual_desktop()
         self.assertFalse(vd_real["ok"])
         self.assertFalse(vd_real["display_ready"])
 
@@ -343,7 +354,7 @@ class TestSparkDaemon(unittest.TestCase):
         self.assertEqual(cleared["chat_turns"], 0)
 
     def test_workspace_alias_memory_and_alias_first_search(self) -> None:
-        alias_dir = os.path.join(self.tmpdir.name, "Studio_TR_Clips")
+        alias_dir = os.path.join(self.media_dir, "Studio_TR_Clips")
         os.makedirs(alias_dir, exist_ok=True)
         clip = os.path.join(alias_dir, "B009_Scene_RAW.MOV")
         with open(clip, "wb") as f:
@@ -375,7 +386,7 @@ class TestSparkDaemon(unittest.TestCase):
 
         note_path = os.path.join(self.media_dir, "captions.srt")
         sample_content = "1\n00:00:01,000 --> 00:00:04,000\nRTX Spark live caption check.\n"
-        with open(note_path, "w", encoding="utf-8") as f:
+        with open(note_path, "w", encoding="utf-8", newline="") as f:
             f.write(sample_content)
 
         # 1. Authorized text preview returns JSON snippet
@@ -496,15 +507,22 @@ class TestSparkDaemon(unittest.TestCase):
         )
         with opener.open(req_frame, timeout=5) as fr:
             self.assertEqual(fr.status, 200)
-            self.assertTrue(fr.headers.get("Content-Type", "").startswith("image/"))
+            self.assertEqual(fr.headers.get("Content-Type"), "image/png")
+            self.assertTrue(fr.headers.get("X-Frame-Id"))
+            self.assertTrue(fr.headers.get("X-Captured-At"))
+            self.assertEqual(fr.read(8), b"\x89PNG\r\n\x1a\n")
 
         c_clk, clk_res = self._req("/v1/virtual-desktop/input", "POST", {"action": "click", "x": 0.5, "y": 0.5})
         self.assertEqual(c_clk, 200)
         self.assertTrue(clk_res["ok"])
 
-        c_key, key_res = self._req("/v1/virtual-desktop/input", "POST", {"action": "key", "key": "win"})
-        self.assertEqual(c_key, 200)
-        self.assertTrue(key_res["ok"])
+        for action in ("type", "key", "scroll", "wake"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self._req("/v1/virtual-desktop/input", "POST", {"action": action})
+            self.assertEqual(ctx.exception.code, 409)
+            blocked = json.load(ctx.exception)
+            self.assertEqual(blocked["status"], "blocked")
+            self.assertEqual(blocked["message_zh"], "这一版暂不支持，已收进实验功能")
 
         with self.assertRaises(urllib.error.HTTPError) as ctx_bad_act:
             self._req("/v1/virtual-desktop/input", "POST", {"action": "rm_rf"})

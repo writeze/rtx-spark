@@ -6,19 +6,24 @@ import UniformTypeIdentifiers
 // MARK: - DESIGN.md 4px Gestalt Token System
 enum Space {
     static let s1: CGFloat = 4   // atomic pair
-    static let s2: CGFloat = 8   // intra-group
-    static let s3: CGFloat = 12  // sibling / input paddingX
+    static let s2: CGFloat = 8   // intra-group / row gap
+    static let s3: CGFloat = 12  // sibling / card gap / input paddingX
     static let s4: CGFloat = 16  // card padding / cross-block
-    static let s5: CGFloat = 20  // inter-card gap (> s4)
+    static let s5: CGFloat = 20  // outer panel padding / inter-card gap
     static let s6: CGFloat = 24  // drawer section gap
+    static let s7: CGFloat = 28  // compact control height
+    static let s8: CGFloat = 32  // primary button height / large margin
+    static let s10: CGFloat = 40 // composer input height
 }
 
 enum Radius {
-    static let segment: CGFloat = 4
-    static let chip: CGFloat = 8
-    static let nestedSlot: CGFloat = 12 // 32 - 20 = 12 exact concentric
-    static let drawer: CGFloat = 32
-    static let widget: CGFloat = 32
+    static let bar: CGFloat = 4          // 12 - 8: request card inner button, wave bars, progress segments
+    static let segment: CGFloat = 4      // alias of bar
+    static let button: CGFloat = 8       // 12 - 4: segmented active block, regular buttons, send button
+    static let chip: CGFloat = 8         // alias of button
+    static let nestedSlot: CGFloat = 12  // 32 - 20: cards, input bar, screenshot, banner, segmented outer, request card
+    static let drawer: CGFloat = 32      // console outer frame
+    static let widget: CGFloat = 32      // widget outer frame
 }
 
 extension Color {
@@ -36,51 +41,84 @@ enum AppTheme: String, CaseIterable {
     case light, dark
 }
 
+enum ConnectionMode: String, CaseIterable {
+    case direct
+    case sshTunnel
+}
+
+enum SparkDisplayState {
+    case running
+    case standby
+    case attention
+    case offline
+
+    func label(_ l: L10n) -> String {
+        switch self {
+        case .running: return l.t("运行中", "Running")
+        case .standby: return l.t("待命", "Standby")
+        case .attention: return l.t("需处理", "Attention")
+        case .offline: return l.t("离线", "Offline")
+        }
+    }
+
+    func dotColor(_ c: SparkColors) -> Color {
+        switch self {
+        case .running: return c.primary
+        case .standby: return c.disabled
+        case .attention: return c.warning
+        case .offline: return c.disabled
+        }
+    }
+}
+
 struct SparkColors {
     let isDark: Bool
-    var primary: Color { isDark ? Color(hex: 0x5AC8FA) : Color(hex: 0x0284C7) }
-    var primaryBright: Color { isDark ? Color(hex: 0xA5ECFF) : Color(hex: 0x0369A1) }
-    var accentFg: Color { isDark ? Color(hex: 0x0B1220) : Color.white }
-    var warning: Color { isDark ? Color(hex: 0xFBBF24) : Color(hex: 0xB45309) }
-    var warningBadgeFill: Color { isDark ? Color(hex: 0xFBBF24) : Color(hex: 0xFEF3C7) }
-    var warningBadgeFg: Color { isDark ? Color(hex: 0x1C1304) : Color(hex: 0x92400E) }
-    var error: Color { isDark ? Color(hex: 0xF87171) : Color(hex: 0xDC2626) }
-    var success: Color { isDark ? Color(hex: 0x4ADE80) : Color(hex: 0x16A34A) }
-    var ink: Color { isDark ? Color.white.opacity(0.98) : Color(hex: 0x0F172A) }
-    var body: Color { isDark ? Color.white.opacity(0.90) : Color(hex: 0x334155) }
-    var muted: Color { isDark ? Color.white.opacity(0.76) : Color(hex: 0x64748B) }
-    var disabled: Color { isDark ? Color.white.opacity(0.56) : Color(hex: 0x94A3B8) }
-    var slotFill: Color { isDark ? Color.white.opacity(0.07) : Color(hex: 0xF1F5F9).opacity(0.92) }
-    var slotBorder: Color { isDark ? Color.white.opacity(0.20) : Color(hex: 0xE2E8F0) }
-    var subCardFill: Color { isDark ? Color.black.opacity(0.24) : Color.white.opacity(0.96) }
-    var subCardBorder: Color { isDark ? Color.white.opacity(0.14) : Color(hex: 0xE2E8F0) }
-    var pillFill: Color { isDark ? Color.white.opacity(0.14) : Color(hex: 0xE2E8F0).opacity(0.88) }
-    var pillSubtleFill: Color { isDark ? Color.black.opacity(0.28) : Color(hex: 0xE2E8F0).opacity(0.78) }
-    var tabActiveFill: Color { isDark ? Color.white.opacity(0.20) : Color.white }
-    var tabInactiveFill: Color { isDark ? Color.white.opacity(0.07) : Color(hex: 0xE2E8F0).opacity(0.58) }
-    var userBubbleFill: Color { isDark ? Color(hex: 0x5AC8FA).opacity(0.24) : Color(hex: 0xE0F2FE) }
-    var userBubbleBorder: Color { isDark ? Color(hex: 0x5AC8FA).opacity(0.45) : Color(hex: 0x7DD3FC) }
-    var userBubbleText: Color { isDark ? Color.white : Color(hex: 0x0C4A6E) }
-    var assistantBubbleFill: Color { isDark ? Color.black.opacity(0.34) : Color.white }
-    var assistantBubbleBorder: Color { isDark ? Color.white.opacity(0.18) : Color(hex: 0xE2E8F0) }
-    var composerFill: Color { isDark ? Color.black.opacity(0.32) : Color.white }
-    var composerBorder: Color { isDark ? Color.white.opacity(0.24) : Color(hex: 0xCBD5E1) }
-    var codeFill: Color { isDark ? Color.black.opacity(0.28) : Color(hex: 0xF1F5F9) }
-    var barTrack: Color { isDark ? Color.white.opacity(0.18) : Color(hex: 0xCBD5E1).opacity(0.65) }
-    var barIdle: Color { isDark ? Color.white.opacity(0.26) : Color(hex: 0x94A3B8).opacity(0.55) }
-    var glyphIdle: Color { isDark ? Color.white.opacity(0.84) : Color(hex: 0x334155) }
-    var shimmerPeak: Color { isDark ? Color.white : Color(hex: 0x0284C7) }
+    // System Blue only for primary actions & running state; Orange only for attention; Red only for failure & temp alert.
+    var primary: Color { Color(hex: 0x0A84FF) }
+    var primaryBright: Color { isDark ? Color(hex: 0x409CFF) : Color(hex: 0x0A84FF) }
+    var accentFg: Color { Color.white }
+    var warning: Color { Color(hex: 0xFF9F0A) }
+    var warningBadgeFill: Color { isDark ? Color(hex: 0xFF9F0A).opacity(0.20) : Color(hex: 0xFF9F0A).opacity(0.14) }
+    var warningBadgeFg: Color { isDark ? Color(hex: 0xFFD60A) : Color(hex: 0x9A5700) }
+    var error: Color { Color(hex: 0xFF453A) }
+    var success: Color { isDark ? Color(hex: 0x30D158) : Color(hex: 0x248A3D) }
+    var ink: Color { isDark ? Color.white.opacity(0.95) : Color(hex: 0x1D1D1F) }
+    var body: Color { isDark ? Color.white.opacity(0.86) : Color(hex: 0x1D1D1F).opacity(0.88) }
+    var muted: Color { isDark ? Color.white.opacity(0.62) : Color(hex: 0x6E6E73) }
+    var disabled: Color { isDark ? Color.white.opacity(0.42) : Color(hex: 0xA1A1A6) }
+    var cardFill: Color { isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04) }
+    var line: Color { isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08) }
+    var slotFill: Color { isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.03) }
+    var slotBorder: Color { isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08) }
+    var subCardFill: Color { isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04) }
+    var subCardBorder: Color { isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08) }
+    var pillFill: Color { isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06) }
+    var pillSubtleFill: Color { isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.04) }
+    var tabActiveFill: Color { isDark ? Color.white.opacity(0.18) : Color.white }
+    var tabInactiveFill: Color { Color.clear }
+    var userBubbleFill: Color { Color(hex: 0x0A84FF) }
+    var userBubbleBorder: Color { Color.clear }
+    var userBubbleText: Color { Color.white }
+    var assistantBubbleFill: Color { Color.clear }
+    var assistantBubbleBorder: Color { Color.clear }
+    var composerFill: Color { isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.76) }
+    var composerBorder: Color { isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10) }
+    var codeFill: Color { isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04) }
+    var barTrack: Color { isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08) }
+    var barIdle: Color { Color(hex: 0x0A84FF).opacity(isDark ? 0.28 : 0.22) }
+    var glyphIdle: Color { isDark ? Color.white.opacity(0.72) : Color(hex: 0x6E6E73) }
+    var shimmerPeak: Color { Color(hex: 0x0A84FF) }
 }
 
 enum Palette {
-    static let primary = Color(hex: 0x5AC8FA)
-    static let primaryBright = Color(hex: 0xA5ECFF)
-    static let warning = Color(hex: 0xFBBF24)
-    static let error = Color(hex: 0xF87171)
-    static let ink = Color.white.opacity(0.98)
-    static let body = Color.white.opacity(0.92)
-    static let muted = Color.white.opacity(0.78)
-    static let disabled = Color.white.opacity(0.56)
+    static let primary = Color(hex: 0x0A84FF)
+    static let primaryBright = Color(hex: 0x409CFF)
+    static let warning = Color(hex: 0xFF9F0A)
+    static let error = Color(hex: 0xFF453A)
+    static let ink = Color.white.opacity(0.95)
+    static let body = Color.white.opacity(0.86)
+    static let muted = Color.white.opacity(0.62)
+    static let disabled = Color.white.opacity(0.42)
 }
 
 // MARK: - Bilingual Localization (ZH / EN)
@@ -144,11 +182,34 @@ struct CommandExecution: Decodable {
     let output: String?
 }
 
+struct CapabilityItem: Decodable {
+    let available: Bool?
+    let via: String?
+    let reason_zh: String?
+    let reason_en: String?
+}
+
+struct DesktopCheckItem: Decodable {
+    let status: String?
+    let message_zh: String?
+    let message_en: String?
+}
+
+struct ToDeskServiceResult: Decodable {
+    let ok: Bool?
+    let applied: Bool?
+    let returncode: Int?
+    let error: String?
+    let message_zh: String?
+    let message_en: String?
+}
+
 struct CommandPlan: Decodable {
     let natural_language: String
     let parser_tier: String
     let intermediate_command: String
     let risk_level: String
+    let channel: String?
     let execution: CommandExecution?
 }
 
@@ -181,26 +242,43 @@ struct AccessRequestItem: Decodable, Identifiable {
     let ttl_minutes: Int
     let expires_at: String?
     let auto_approved: Bool?
+    let service_applied: Bool?
+    let service_message_zh: String?
+    let service_message_en: String?
 }
 
 struct DesktopScreenshotMeta: Decodable {
     let id: String
     let url: String
-    let resolution: String
-    let captured_at: String
+    let resolution: String?
+    let captured_at: String?
+    let frame_id: String?
     let source: String?
 }
 
 struct VirtualDesktopInfo: Decodable {
-    let display_ready: Bool
-    let driver: String
-    let resolution: String
-    let session_state: String
+    let ok: Bool?
+    let status: String?
+    let error: String?
+    let message_zh: String?
+    let message_en: String?
+    let display_ready: Bool?
+    let capture_ready: Bool?
+    let input_ready: Bool?
+    let checks: [String: DesktopCheckItem]?
+    let frame_id: String?
+    let captured_at: String?
+    let session_id: Int?
+    let geometry_id: String?
+    let driver: String?
+    let resolution: String?
+    let session_state: String?
     let session_locked: Bool?
     let todesk_standby: Bool?
+    let todesk_service_result: ToDeskServiceResult?
     let rdp_ready: Bool?
     let arch: String?
-    let remote_control_active: Bool
+    let remote_control_active: Bool?
     let remote_client: String?
     let latest_screenshot: DesktopScreenshotMeta?
 }
@@ -367,10 +445,14 @@ struct ModelOrgSummary: Decodable {
 
 struct StressState: Decodable {
     let active: Bool?
+    let phase: String?
     let mode: String?
     let target_name: String?
     let started_at: String?
     let max_temp_c: Double?
+    let verify_note_zh: String?
+    let verify_note_en: String?
+    let last_error: String?
 }
 
 struct LocalToolItem: Decodable, Identifiable {
@@ -403,10 +485,12 @@ struct SparkSummary: Decodable {
     let device_name: String
     let demo_mode: Bool?
     let collector_mode: String?
+    let runtime_mode: String?
     let collector_online: Bool?
     let collector_error: String?
     let ssh_target: String?
     let execution_enabled: Bool?
+    let capabilities: [String: CapabilityItem]?
     let node_state: String
     let headline_zh: String
     let headline_en: String
@@ -470,17 +554,19 @@ extension SparkSummary {
             WaveformPoint(hhmm: String(format: "14:%02d", min(59, idx + 10)), power_w: w, is_peak: w >= 95.0)
         }
         return SparkSummary(
-            version: "1.1.0",
+            version: "1.9.1",
             device_name: "RTX Spark",
             demo_mode: true,
             collector_mode: "demo",
+            runtime_mode: "demo",
             collector_online: true,
             collector_error: nil,
             ssh_target: nil,
             execution_enabled: true,
+            capabilities: nil,
             node_state: "running",
-            headline_zh: "定位本地视频片段",
-            headline_en: "Locate local video clips",
+            headline_zh: "在 D:\\Media 里找「演讲素材」· 已找到 2 个",
+            headline_en: "Found 2 matching clips in D:\\Media",
             sample_interval_sec: 30,
             sampled_at: "14:46",
             current: CurrentSample(hhmm: "14:46", power_w: 74.4, temp_c: 67, gpu_util: 96, vram_used_gb: 14.2, vram_total_gb: 48, is_peak: false),
@@ -489,21 +575,22 @@ extension SparkSummary {
             primary_task: ManagedTask(
                 id: "tsk_demo01",
                 type: "media_search",
-                title_zh: "定位本地视频片段",
-                title_en: "Locate local video clips",
-                status: "running",
-                parser_tier: "local_llm_fallback",
+                title_zh: "查找本地视频片段",
+                title_en: "Find local video clips",
+                status: "completed",
+                parser_tier: "rule_template",
                 command_plan: CommandPlan(
-                    natural_language: "用 Qwen4 按本地索引和字幕定位 11 月演讲视频片段",
-                    parser_tier: "local_llm_fallback",
-                    intermediate_command: "ssh rtx-spark \"spark-exec local-find --model qwen4 --mode index-only\"",
+                    natural_language: "按本地索引查找 11 月演讲视频片段",
+                    parser_tier: "rule_template",
+                    intermediate_command: "Get-ChildItem D:\\Media -Recurse -Filter *Keynote*",
                     risk_level: "read_only",
-                    execution: nil
+                    channel: "demo",
+                    execution: CommandExecution(status: "completed", exit_code: 0, duration_ms: 140, artifact_url: nil, output: "2 files matched in D:\\Media")
                 ),
-                step_index: 3,
-                step_total: 5,
-                step_label_zh: "Qwen4 查索引与字幕 · 零额外缓存",
-                step_label_en: "Qwen4 local index · zero extra cache",
+                step_index: 2,
+                step_total: 2,
+                step_label_zh: "在 D:\\Media 找到 2 个相关文件。",
+                step_label_en: "Found 2 matching files in D:\\Media.",
                 reply: nil,
                 reply_partial: nil,
                 reply_model: nil,
@@ -515,8 +602,8 @@ extension SparkSummary {
                         timecode: "00:01:14 - 00:01:24",
                         confidence: 0.94,
                         is_camera_original: true,
-                        match_reason_zh: "Qwen4 命中索引与字幕（相机原片 · 原始环境声）",
-                        match_reason_en: "Qwen4 matched index & captions (camera original)"
+                        match_reason_zh: "文件名匹配（原始素材）",
+                        match_reason_en: "Filename match (camera original)"
                     ),
                     TaskResultItem(
                         id: "res_02",
@@ -525,12 +612,12 @@ extension SparkSummary {
                         timecode: "00:00:38 - 00:00:48",
                         confidence: 0.89,
                         is_camera_original: false,
-                        match_reason_zh: "内容命中，检测到烧录字幕（疑似剪辑成片）",
-                        match_reason_en: "Content match, burned-in captions (edited cut)"
+                        match_reason_zh: "文件名匹配（剪辑导出）",
+                        match_reason_en: "Filename match (edited cut)"
                     ),
                 ]
             ),
-            running_task_count: 1,
+            running_task_count: 0,
             pending_access_count: 1,
             pending_access: [
                 AccessRequestItem(
@@ -538,23 +625,39 @@ extension SparkSummary {
                     tool: "ToDesk",
                     requester: "剪辑协作机 (Studio-Mac)",
                     requester_en: "Edit Collaborator (Studio-Mac)",
-                    reason_zh: "需要通过 ToDesk 核对虚拟桌面中的素材盘映射",
-                    reason_en: "Requests ToDesk access to verify media mount on virtual desktop",
+                    reason_zh: "请求通过 ToDesk 接入查看素材盘映射",
+                    reason_en: "Requests ToDesk access to check media mount",
                     status: "pending",
                     ttl_minutes: 30,
                     expires_at: nil,
-                    auto_approved: false
+                    auto_approved: false,
+                    service_applied: nil,
+                    service_message_zh: nil,
+                    service_message_en: nil
                 )
             ],
             active_access: [],
             virtual_desktop: VirtualDesktopInfo(
-                display_ready: true,
-                driver: "Parsec VDD (Headless)",
-                resolution: "1920x1080@60Hz",
-                session_state: "headless_ready",
-                session_locked: false,
-                todesk_standby: false,
-                rdp_ready: true,
+                ok: false,
+                status: "demo",
+                error: nil,
+                message_zh: "演示模式未连接真实桌面",
+                message_en: "Demo mode is not connected to a live desktop",
+                display_ready: false,
+                capture_ready: nil,
+                input_ready: nil,
+                checks: [:],
+                frame_id: nil,
+                captured_at: nil,
+                session_id: nil,
+                geometry_id: nil,
+                driver: "Demo",
+                resolution: nil,
+                session_state: "demo",
+                session_locked: nil,
+                todesk_standby: nil,
+                todesk_service_result: nil,
+                rdp_ready: nil,
                 arch: "ARM64",
                 remote_control_active: false,
                 remote_client: nil,
@@ -575,24 +678,24 @@ extension SparkSummary {
                 run_count: 2,
                 last_probe_at: "14:40",
                 status: "within_baseline",
-                diagnosis_zh: "qwen4:14b-q4_K_M · 在均值范围内，无需关注（首字 184 ms ≈ 均值 192 ms）",
-                diagnosis_en: "qwen4:14b-q4_K_M · Within baseline, no action needed (184 ms ≈ avg 192 ms)",
-                recommendation_zh: "本次与上次运行波动在正常区间，可由智能体自动选模或在下方手动指定。",
-                recommendation_en: "Run-to-run variance is normal; agent auto-selects or pick manually below."
+                diagnosis_zh: "qwen4:14b-q4_K_M · 首字 184 ms · 68.4 tok/s",
+                diagnosis_en: "qwen4:14b-q4_K_M · TTFT 184 ms · 68.4 tok/s",
+                recommendation_zh: "运行正常，可自动选择或手动指定模型。",
+                recommendation_en: "Running normally; auto-selected or choose manually."
             ),
             self_check: SelfCheckState(
                 running: false, mode: "static", checked_at: "14:46", total: 3, done: 3, current_model: nil,
-                summary_zh: "共检测到 3 个模型：2 个可运行，1 个支持看图",
-                summary_en: "3 models detected: 2 runnable, 1 vision-capable",
+                summary_zh: "检测到 3 个模型：2 个可运行，1 个支持看图",
+                summary_en: "3 models detected: 2 runnable, 1 supports vision",
                 results: []
             ),
             model_pull: nil,
             model_org: nil,
-            stress_state: StressState(active: false, mode: nil, target_name: nil, started_at: nil, max_temp_c: 88.0),
+            stress_state: StressState(active: false, phase: nil, mode: nil, target_name: nil, started_at: nil, max_temp_c: 88.0, verify_note_zh: nil, verify_note_en: nil, last_error: nil),
             memory: MemorySummary(alias_count: 0, chat_turns: 1, aliases: [:]),
             chat_history: [
                 ChatMessageItem(id: "demo_u1", role: "user", content: "现在显存和温度怎么样，适合跑哪个模型？", model_name: nil, ttft_ms: nil, tokens_per_sec: nil, attachments: [], created_at: "14:45", route_trace: nil),
-                ChatMessageItem(id: "demo_a1", role: "assistant", content: "当前显存 14.2/48 GB、温度 67°C，运行稳定。可直接用 qwen4 或 qwen3.8 处理对话与看图任务。", model_name: "qwen4:14b-q4_K_M", ttft_ms: 184, tokens_per_sec: 68.4, attachments: [], created_at: "14:45", route_trace: "① Hunyuan-1.8B 280ms → ② Qwen4-14B"),
+                ChatMessageItem(id: "demo_a1", role: "assistant", content: "当前显存 14.2/48 GB、温度 67°C，运行稳定。可直接用 qwen4 或 qwen3.8 处理对话与看图任务。", model_name: "qwen4:14b-q4_K_M", ttft_ms: 184, tokens_per_sec: 68.4, attachments: [], created_at: "14:45", route_trace: nil),
             ],
             external_processes: [
                 ExternalProcessItem(name: "ollama", pid: 21420, ram_mb: 18)
@@ -600,16 +703,18 @@ extension SparkSummary {
         )
     }
 
-    static func offlinePlaceholder(zh: String = "等待连接本地服务", en: String = "Connecting to daemon…") -> SparkSummary {
+    static func offlinePlaceholder(zh: String = "连不上服务", en: String = "Cannot reach daemon") -> SparkSummary {
         SparkSummary(
-            version: "1.6.0",
+            version: "1.9.1",
             device_name: "RTX Spark",
             demo_mode: false,
             collector_mode: "offline",
+            runtime_mode: "offline",
             collector_online: false,
             collector_error: en,
             ssh_target: nil,
             execution_enabled: false,
+            capabilities: nil,
             node_state: "offline",
             headline_zh: zh,
             headline_en: en,
@@ -651,6 +756,23 @@ extension ModelInventory {
     }
 }
 
+private final class LockedDataBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = Data()
+
+    func append(_ data: Data) {
+        lock.lock()
+        storage.append(data)
+        lock.unlock()
+    }
+
+    func snapshot() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}
+
 // MARK: - Store & Low-Frequency API Client
 @MainActor
 class SparkStore: ObservableObject {
@@ -682,16 +804,35 @@ class SparkStore: ObservableObject {
     @Published var isPageExpanded: Bool = false
     @Published var isWideDrawer: Bool = false
     @Published var showLiveProcesses: Bool = false
-    @Published var chatFontSize: CGFloat = 15.0
-    @Published var activeTab: Int = 0
+    @Published var chatFontSize: CGFloat = 13.0
+    @Published var activeTab: Int = 0 {
+        didSet { syncDesktopAutoRefresh() }
+    }
+    @Published var experimentalFeaturesEnabled: Bool = false {
+        didSet { prefs.set(experimentalFeaturesEnabled, forKey: "spark_experimental_features") }
+    }
     @Published var liveDesktopStreaming: Bool = false
     @Published var vdeskClickMode: String = "click"
     @Published var vdeskTypeText: String = ""
     @Published var vdeskStatusNote: String? = nil
     @Published var lastClickNormPoint: CGPoint? = nil
+    @Published var desktopFrameId: String? = nil
+    @Published var desktopFrameCapturedAt: Date? = nil
+    @Published var desktopFrameCapturedLabel: String? = nil
+    @Published var desktopFrameStale: Bool = false
+    @Published var checkingDesktop: Bool = false
+    @Published var expandedTaskDetailsIDs: Set<String> = []
+    @Published var lastOnlineHHMM: String? = nil
 
+    @Published var connectionMode: ConnectionMode = .direct
     @Published var baseURL: String
     @Published var token: String
+    @Published var sshTunnelTarget: String
+    @Published var sshTunnelKey: String
+    @Published var sshTunnelPort: Int
+    @Published var tunnelRunning: Bool = false
+    @Published var tunnelErrorZh: String? = nil
+    @Published var tunnelErrorEn: String? = nil
 
     var onRequestRTXDeploy: ((String?, String?) -> Void)?
     var onOpenDetail: (() -> Void)?
@@ -700,8 +841,56 @@ class SparkStore: ObservableObject {
     private var lastLoadedArtifactURL: String? = nil
     private var activeTaskPollTask: Task<Void, Never>? = nil
     private var liveDesktopTask: Task<Void, Never>? = nil
+    private var desktopAutoRefreshTask: Task<Void, Never>? = nil
+    private var desktopFreshnessTimer: Timer? = nil
+    private var tunnelProcess: Process? = nil
+    private var tunnelStopping: Bool = false
     private var timer: Timer?
     private let prefs = UserDefaults.standard
+
+    var effectiveBaseURL: String {
+        connectionMode == .sshTunnel ? "http://127.0.0.1:17860" : baseURL
+    }
+
+    var displayAddressLabel: String {
+        if connectionMode == .sshTunnel {
+            return sshTunnelTarget.isEmpty ? "127.0.0.1:17860" : sshTunnelTarget
+        }
+        if let u = URL(string: baseURL), let host = u.host {
+            if let port = u.port { return "\(host):\(port)" }
+            return host
+        }
+        return baseURL
+    }
+
+    var displayState: SparkDisplayState {
+        if !useDemoMode && (!connected || summary.node_state == "offline") {
+            return .offline
+        }
+        let tempAlert = (summary.current?.temp_c ?? 0) >= 85.0
+        let taskFailed = summary.primary_task?.status == "failed"
+        let stressFailed = summary.stress_state?.phase == "failed"
+        let hasPendingAccess = (summary.pending_access_count ?? 0) > 0
+        if hasPendingAccess || taskFailed || stressFailed || tempAlert {
+            return .attention
+        }
+        let busy = summary.node_state == "running"
+            || summary.primary_task?.status == "running"
+            || summary.stress_state?.active == true
+            || summary.model_pull?.running == true
+            || summary.self_check?.running == true
+            || (summary.current?.gpu_util ?? 0) >= 35.0
+        if busy {
+            return .running
+        }
+        return .standby
+    }
+
+    var isDesktopFrameStale: Bool {
+        if desktopFrameStale { return true }
+        guard let ts = desktopFrameCapturedAt else { return true }
+        return Date().timeIntervalSince(ts) >= 10.0
+    }
 
     var needsRTXDeploy: Bool {
         !useDemoMode && connected && (summary.execution_enabled == false || summary.collector_mode == "ssh_monitor")
@@ -716,19 +905,35 @@ class SparkStore: ObservableObject {
         if let savedTheme = prefs.string(forKey: "spark_theme"), let th = AppTheme(rawValue: savedTheme) {
             self.theme = th
         } else {
-            self.theme = .light // Clean luminous white default (1-click toggle to dark)
+            self.theme = .light
+        }
+        if let savedMode = prefs.string(forKey: "spark_conn_mode"), let cm = ConnectionMode(rawValue: savedMode) {
+            self.connectionMode = cm
+        } else {
+            self.connectionMode = .direct
         }
         self.baseURL = prefs.string(forKey: "spark_url") ?? "http://127.0.0.1:7860"
         self.token = prefs.string(forKey: "spark_token") ?? ""
+        self.sshTunnelTarget = prefs.string(forKey: "spark_ssh_tunnel_target") ?? ""
+        self.sshTunnelKey = prefs.string(forKey: "spark_ssh_tunnel_key") ?? ""
+        let savedPort = prefs.integer(forKey: "spark_ssh_tunnel_port")
+        self.sshTunnelPort = (1...65535).contains(savedPort) ? savedPort : 22
+        self.experimentalFeaturesEnabled = prefs.bool(forKey: "spark_experimental_features")
         let savedFont = prefs.double(forKey: "spark_chat_font")
-        if savedFont >= 12.0 && savedFont <= 22.0 {
+        if savedFont >= 11.0 && savedFont <= 20.0 {
             self.chatFontSize = CGFloat(savedFont)
+        } else {
+            self.chatFontSize = 13.0
         }
     }
 
-    func adjustChatFont(_ delta: CGFloat) {
-        chatFontSize = min(20.0, max(13.0, chatFontSize + delta))
+    func setChatFontSize(_ size: CGFloat) {
+        chatFontSize = min(18.0, max(11.0, size))
         prefs.set(Double(chatFontSize), forKey: "spark_chat_font")
+    }
+
+    func adjustChatFont(_ delta: CGFloat) {
+        setChatFontSize(chatFontSize + delta)
     }
 
     var l10n: L10n { L10n(lang: lang) }
@@ -750,16 +955,199 @@ class SparkStore: ObservableObject {
     }
 
     func updateConnection(url: String, token: String) {
+        stopSSHTunnel()
+        self.connectionMode = .direct
         self.baseURL = url.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         self.token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.tunnelErrorZh = nil
+        self.tunnelErrorEn = nil
+        prefs.set(ConnectionMode.direct.rawValue, forKey: "spark_conn_mode")
         prefs.set(self.baseURL, forKey: "spark_url")
         prefs.set(self.token, forKey: "spark_token")
         useDemoMode = false
         startPolling()
     }
 
+    func updateSSHTunnelConnection(target: String, keyPath: String, port: Int = 22, token: String) {
+        self.connectionMode = .sshTunnel
+        self.sshTunnelTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.sshTunnelKey = keyPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.sshTunnelPort = (1...65535).contains(port) ? port : 22
+        self.token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        prefs.set(ConnectionMode.sshTunnel.rawValue, forKey: "spark_conn_mode")
+        prefs.set(self.sshTunnelTarget, forKey: "spark_ssh_tunnel_target")
+        prefs.set(self.sshTunnelKey, forKey: "spark_ssh_tunnel_key")
+        prefs.set(self.sshTunnelPort, forKey: "spark_ssh_tunnel_port")
+        prefs.set(self.token, forKey: "spark_token")
+        useDemoMode = false
+        startSSHTunnel()
+        startPolling()
+    }
+
+    nonisolated private static func classifyTunnelError(exitCode: Int32, stderr: String, target: String, port: Int) -> (String, String) {
+        let low = stderr.lowercased()
+        if low.contains("host key verification failed") || low.contains("remote host identification") || low.contains("host key") {
+            return (
+                "SSH 隧道断开：主机指纹校验未通过，请先在终端执行 ssh -p \(port) \(target) 确认指纹",
+                "SSH tunnel closed: host key verification failed; verify fingerprint in Terminal first"
+            )
+        }
+        if low.contains("permission denied") || low.contains("authentication failed") || low.contains("load key") || low.contains("bad permissions") {
+            return (
+                "SSH 隧道断开：密钥认证失败，请检查用户名与密钥路径",
+                "SSH tunnel closed: key authentication failed; check username and key path"
+            )
+        }
+        if low.contains("address already in use") || low.contains("could not request local forwarding") || low.contains("cannot listen to port") {
+            return (
+                "SSH 隧道断开：本地端口 17860 已被占用",
+                "SSH tunnel closed: local port 17860 is already in use"
+            )
+        }
+        if low.contains("timed out") {
+            return (
+                "SSH 隧道断开：连接 \(target) 超时",
+                "SSH tunnel closed: connection to \(target) timed out"
+            )
+        }
+        if low.contains("connection refused") || low.contains("no route to host") || low.contains("could not resolve") {
+            return (
+                "SSH 隧道断开：无法连接 \(target)",
+                "SSH tunnel closed: cannot reach \(target)"
+            )
+        }
+        let firstLine = stderr.split(whereSeparator: { $0.isNewline }).first.map(String.init) ?? ""
+        if !firstLine.isEmpty {
+            let short = String(firstLine.prefix(80))
+            return ("SSH 隧道断开：\(short)", "SSH tunnel closed: \(short)")
+        }
+        return ("SSH 隧道已断开（exit \(exitCode)）", "SSH tunnel closed (exit \(exitCode))")
+    }
+
+    func startSSHTunnel() {
+        stopSSHTunnel()
+        let target = sshTunnelTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else {
+            let zh = "未配置 SSH 隧道地址（user@host）"
+            let en = "SSH tunnel target (user@host) is empty"
+            tunnelErrorZh = zh
+            tunnelErrorEn = en
+            connected = false
+            summary = .offlinePlaceholder(zh: zh, en: en)
+            return
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        var args: [String] = []
+        let keyTrimmed = sshTunnelKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !keyTrimmed.isEmpty {
+            let expandedKey = (keyTrimmed as NSString).expandingTildeInPath
+            args.append(contentsOf: ["-i", expandedKey, "-o", "IdentitiesOnly=yes"])
+        }
+        // Keep flags aligned with daemon/ssh_channel.py open_tunnel()
+        args.append(contentsOf: [
+            "-p", "\(sshTunnelPort)",
+            "-S", "none",
+            "-T",
+            "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=yes",
+            "-o", "ForwardAgent=no",
+            "-o", "ConnectTimeout=6",
+            "-N",
+            "-L", "127.0.0.1:17860:127.0.0.1:7860",
+            "-o", "ExitOnForwardFailure=yes",
+            "-o", "ServerAliveInterval=15",
+            "-o", "ServerAliveCountMax=3",
+            target,
+        ])
+        proc.arguments = args
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        let errPipe = Pipe()
+        proc.standardError = errPipe
+
+        let errBuffer = LockedDataBuffer()
+        let errDone = DispatchGroup()
+        errDone.enter()
+        DispatchQueue.global(qos: .utility).async {
+            let d = errPipe.fileHandleForReading.readDataToEndOfFile()
+            errBuffer.append(d)
+            errDone.leave()
+        }
+
+        let capturedPort = sshTunnelPort
+        tunnelStopping = false
+        proc.terminationHandler = { [weak self] finished in
+            _ = errDone.wait(timeout: .now() + 0.5)
+            let errStr = String(decoding: errBuffer.snapshot(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let (zh, en) = Self.classifyTunnelError(exitCode: finished.terminationStatus, stderr: errStr, target: target, port: capturedPort)
+            let weakStore = self
+            Task { @MainActor in
+                guard let store = weakStore else { return }
+                guard store.tunnelProcess === finished else { return }
+                store.tunnelProcess = nil
+                store.tunnelRunning = false
+                if !store.tunnelStopping && store.connectionMode == .sshTunnel && !store.useDemoMode {
+                    store.tunnelErrorZh = zh
+                    store.tunnelErrorEn = en
+                    store.connected = false
+                    store.summary = .offlinePlaceholder(zh: zh, en: en)
+                    store.inventory = ModelInventory(checked_at: nil, windows: [], wsl: [])
+                }
+            }
+        }
+
+        do {
+            try proc.run()
+            self.tunnelProcess = proc
+            self.tunnelRunning = true
+            self.tunnelErrorZh = nil
+            self.tunnelErrorEn = nil
+            // Retry initial refresh briefly while tunnel finishes handshake
+            Task { @MainActor [weak self] in
+                for _ in 0..<8 {
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    guard let self = self, self.connectionMode == .sshTunnel, self.tunnelRunning else { return }
+                    self.refreshNow()
+                    if self.connected { return }
+                }
+            }
+        } catch {
+            try? errPipe.fileHandleForWriting.close()
+            let zh = "无法启动 SSH 隧道：\(error.localizedDescription)"
+            let en = "Failed to launch SSH tunnel: \(error.localizedDescription)"
+            self.tunnelRunning = false
+            self.tunnelErrorZh = zh
+            self.tunnelErrorEn = en
+            self.connected = false
+            self.summary = .offlinePlaceholder(zh: zh, en: en)
+        }
+    }
+
+    func stopSSHTunnel() {
+        tunnelStopping = true
+        if let proc = tunnelProcess {
+            if proc.isRunning {
+                proc.terminate()
+            }
+            tunnelProcess = nil
+        }
+        tunnelRunning = false
+    }
+
+    func reconnectNow() {
+        if connectionMode == .sshTunnel && !useDemoMode {
+            startSSHTunnel()
+        }
+        refreshNow()
+    }
+
     func startPolling() {
         timer?.invalidate()
+        if connectionMode == .sshTunnel && !useDemoMode && !tunnelRunning {
+            startSSHTunnel()
+        }
         refreshNow()
         // Calm 30-second background cadence (no noisy 1s/5s churn)
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
@@ -768,7 +1156,7 @@ class SparkStore: ObservableObject {
     }
 
     private func makeRequest(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 6) -> URLRequest? {
-        guard let url = URL(string: "\(baseURL)\(path)") else { return nil }
+        guard let url = URL(string: "\(effectiveBaseURL)\(path)") else { return nil }
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method
         if !token.isEmpty {
@@ -782,7 +1170,7 @@ class SparkStore: ObservableObject {
     }
 
     private func makeQueryRequest(_ path: String, queryItems: [URLQueryItem], timeout: TimeInterval = 15) -> URLRequest? {
-        guard var comps = URLComponents(string: "\(baseURL)\(path)") else { return nil }
+        guard var comps = URLComponents(string: "\(effectiveBaseURL)\(path)") else { return nil }
         comps.queryItems = queryItems
         guard let url = comps.url else { return nil }
         var req = URLRequest(url: url, timeoutInterval: timeout)
@@ -793,11 +1181,40 @@ class SparkStore: ObservableObject {
         return req
     }
 
+    private static func formatClockTime(_ isoString: String?) -> String {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm:ss"
+        if let raw = isoString, !raw.isEmpty {
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = iso.date(from: raw) {
+                return df.string(from: d)
+            }
+            iso.formatOptions = [.withInternetDateTime]
+            if let d = iso.date(from: raw) {
+                return df.string(from: d)
+            }
+        }
+        return df.string(from: Date())
+    }
+
+    private static func currentHHMM() -> String {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm"
+        return df.string(from: Date())
+    }
+
     func refreshNow() {
         if useDemoMode {
             connected = false
             summary = .builtInDemo()
             inventory = .demoInventory()
+            return
+        }
+        if connectionMode == .sshTunnel && !tunnelRunning, let errZh = tunnelErrorZh {
+            self.connected = false
+            self.summary = .offlinePlaceholder(zh: errZh, en: tunnelErrorEn ?? errZh)
+            self.inventory = ModelInventory(checked_at: nil, windows: [], wsl: [])
             return
         }
         guard let req = makeRequest("/v1/summary") else { return }
@@ -806,12 +1223,18 @@ class SparkStore: ObservableObject {
                 let (data, resp) = try await URLSession.shared.data(for: req)
                 guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
                     self.connected = false
-                    self.summary = .offlinePlaceholder(zh: "服务返回异常", en: "Daemon returned error")
+                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    let zh = code == 401 ? "访问令牌未通过验证" : "服务返回异常（HTTP \(code)）"
+                    let en = code == 401 ? "Unauthorized token" : "Daemon returned HTTP \(code)"
+                    self.summary = .offlinePlaceholder(zh: zh, en: en)
                     return
                 }
                 let decoded = try JSONDecoder().decode(SparkSummary.self, from: data)
                 self.summary = decoded
                 self.connected = true
+                if decoded.node_state != "offline" {
+                    self.lastOnlineHHMM = Self.currentHHMM()
+                }
                 if let sc = decoded.self_check {
                     self.selfCheckingModels = (sc.running == true)
                 }
@@ -832,7 +1255,12 @@ class SparkStore: ObservableObject {
                 }
             } catch {
                 self.connected = false
-                self.summary = .offlinePlaceholder(zh: "未连接到监测服务", en: "Daemon unreachable")
+                let addr = self.displayAddressLabel
+                let lastSuffixZh = self.lastOnlineHHMM.map { "，上次在线 \($0)" } ?? ""
+                let lastSuffixEn = self.lastOnlineHHMM.map { ", last seen \($0)" } ?? ""
+                let zh = self.tunnelErrorZh ?? "连不上 \(addr)\(lastSuffixZh)"
+                let en = self.tunnelErrorEn ?? "Cannot reach \(addr)\(lastSuffixEn)"
+                self.summary = .offlinePlaceholder(zh: zh, en: en)
                 self.inventory = ModelInventory(checked_at: nil, windows: [], wsl: [])
             }
         }
@@ -999,6 +1427,9 @@ class SparkStore: ObservableObject {
         isPageExpanded = expanded
         if !expanded {
             stopLiveDesktopStreaming()
+            stopDesktopTabAutoRefresh()
+        } else {
+            syncDesktopAutoRefresh()
         }
         onMorphMainPanel?(isPageExpanded, isWideDrawer)
     }
@@ -1006,6 +1437,52 @@ class SparkStore: ObservableObject {
     func toggleWideDrawer() {
         isWideDrawer.toggle()
         onMorphMainPanel?(isPageExpanded, isWideDrawer)
+    }
+
+    func stopDesktopTabAutoRefresh() {
+        desktopAutoRefreshTask?.cancel()
+        desktopAutoRefreshTask = nil
+        desktopFreshnessTimer?.invalidate()
+        desktopFreshnessTimer = nil
+    }
+
+    func syncDesktopAutoRefresh() {
+        guard isPageExpanded && activeTab == 1 else {
+            stopDesktopTabAutoRefresh()
+            stopLiveDesktopStreaming()
+            return
+        }
+        // 1-second timer to mark frame stale once > 10s old
+        if desktopFreshnessTimer == nil {
+            desktopFreshnessTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self = self else { return }
+                    if let ts = self.desktopFrameCapturedAt, Date().timeIntervalSince(ts) >= 10.0 {
+                        if !self.desktopFrameStale {
+                            self.desktopFrameStale = true
+                            self.desktopFrameId = nil
+                        }
+                    }
+                }
+            }
+        }
+        if desktopAutoRefreshTask == nil {
+            desktopAutoRefreshTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    guard let self = self, self.isPageExpanded, self.activeTab == 1 else {
+                        return
+                    }
+                    if self.connected && !self.useDemoMode && !self.liveDesktopStreaming {
+                        let capAvail = self.summary.capabilities?["desktop_screenshot"]?.available
+                        let mode = self.summary.runtime_mode
+                        if capAvail == true || mode == "local_windows" || (capAvail == nil && mode == nil) {
+                            await self.fetchLiveDesktopFrameAsync(silent: true)
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                }
+            }
+        }
     }
 
     func stopLiveDesktopStreaming() {
@@ -1043,10 +1520,19 @@ class SparkStore: ObservableObject {
     }
 
     private func fetchLiveDesktopFrameAsync(silent: Bool) async {
-        if !connected || useDemoMode {
-            // Render a crisp demo frame preview when offline/demo
+        if useDemoMode {
+            self.desktopFrameStale = true
+            self.desktopFrameId = nil
             if !silent {
-                showToast(l10n.t("演示模式：点击画面可测试坐标操控", "Demo mode: click stage to test remote input"))
+                showToast(l10n.t("演示模式未连接真实桌面", "Demo mode is not connected to a live desktop"))
+            }
+            return
+        }
+        if !connected {
+            self.desktopFrameStale = true
+            self.desktopFrameId = nil
+            if !silent {
+                showToast(l10n.t("当前离线，无法刷新画面", "Offline: cannot refresh desktop frame"))
             }
             return
         }
@@ -1054,51 +1540,99 @@ class SparkStore: ObservableObject {
             if !silent { onRequestRTXDeploy?(nil, "screenshot") }
             return
         }
-        guard let req = makeRequest("/v1/virtual-desktop/frame?w=960&q=72", method: "GET", timeout: 8) else { return }
+        guard let req = makeRequest("/v1/virtual-desktop/frame?w=960", method: "GET", timeout: 8) else { return }
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               let http = resp as? HTTPURLResponse else {
-            if !silent { showToast(l10n.t("获取实时画面失败", "Failed to fetch live frame")) }
+            self.desktopFrameStale = true
+            self.desktopFrameId = nil
+            if !silent { showToast(l10n.t("获取桌面画面失败，请稍后重试", "Failed to fetch desktop frame")) }
             return
         }
         let ctype = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         if http.statusCode == 200, ctype.hasPrefix("image/"), let img = NSImage(data: data) {
+            let fid = http.value(forHTTPHeaderField: "X-Frame-Id")
+            let capturedIso = http.value(forHTTPHeaderField: "X-Captured-At")
             self.desktopScreenshotImage = img
+            self.desktopFrameId = (fid?.isEmpty == false) ? fid : nil
+            self.desktopFrameCapturedAt = Date()
+            self.desktopFrameCapturedLabel = Self.formatClockTime(capturedIso)
+            self.desktopFrameStale = false
             self.vdeskStatusNote = nil
             return
         }
-        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let msg = obj[self.lang == .zh ? "message_zh" : "message_en"] as? String {
-            self.desktopScreenshotImage = nil
+        self.desktopFrameStale = true
+        self.desktopFrameId = nil
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let msg = (obj[self.lang == .zh ? "message_zh" : "message_en"] as? String)
+                ?? (obj["message_zh"] as? String)
+                ?? self.l10n.t("当前无法获取桌面画面", "Desktop frame unavailable")
             self.vdeskStatusNote = msg
             if !silent {
                 self.showToast(msg)
             }
-            if (obj["error"] as? String) == "screen_locked_or_blank" {
+            if let err = obj["error"] as? String,
+               ["screen_locked_or_blank", "session_locked", "session_zero", "session_disconnected"].contains(err) {
                 self.stopLiveDesktopStreaming()
             }
+        } else if !silent {
+            self.showToast(self.l10n.t("获取桌面画面失败（HTTP \(http.statusCode)）", "Failed to fetch frame (HTTP \(http.statusCode))"))
         }
     }
 
     func sendDesktopInput(_ payload: [String: Any]) {
-        if !connected || useDemoMode {
-            showToast(l10n.t("演示：已发送操控动作 \(payload["action"] ?? "")", "Demo: sent \(payload["action"] ?? "")"))
+        if useDemoMode {
+            showToast(l10n.t("演示模式未连接真实桌面", "Demo mode is not connected to a live desktop"))
             return
         }
-        if let x = payload["x"] as? Double, let y = payload["y"] as? Double {
+        if !connected {
+            showToast(l10n.t("当前离线，无法发送操作", "Offline: cannot send input"))
+            return
+        }
+        let action = (payload["action"] as? String) ?? ""
+        let isMouseAction = ["click", "double_click", "right_click"].contains(action)
+        var body = payload
+        if isMouseAction {
+            if isDesktopFrameStale {
+                showToast(l10n.t("画面已过期，请先刷新画面", "Frame expired — refresh before clicking"))
+                return
+            }
+            guard let fid = desktopFrameId, !fid.isEmpty else {
+                showToast(l10n.t("当前画面缺少帧编号，仅支持查看", "Frame has no ID; view-only"))
+                return
+            }
+            body["frame_id"] = fid
+            // Single-use frame_id: consume immediately so stale clicks cannot reuse it
+            desktopFrameId = nil
+            desktopFrameStale = true
+        }
+        if let x = body["x"] as? Double, let y = body["y"] as? Double {
             lastClickNormPoint = CGPoint(x: x, y: y)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
                 self?.lastClickNormPoint = nil
             }
         }
-        guard let req = makeRequest("/v1/virtual-desktop/input", method: "POST", body: payload, timeout: 10) else { return }
+        guard let req = makeRequest("/v1/virtual-desktop/input", method: "POST", body: body, timeout: 10) else { return }
         Task {
-            if let (data, _) = try? await URLSession.shared.data(for: req),
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let msg = obj[self.lang == .zh ? "message_zh" : "message_en"] as? String {
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  let http = resp as? HTTPURLResponse else {
+                self.showToast(self.l10n.t("发送点击失败，请刷新画面后重试", "Input request failed; refresh and retry"))
+                return
+            }
+            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            let ok = (http.statusCode == 200) && ((obj["ok"] as? Bool) ?? false)
+            if ok {
+                let msg = (obj[self.lang == .zh ? "message_zh" : "message_en"] as? String)
+                    ?? (obj["message_zh"] as? String)
+                    ?? self.l10n.t("点击事件已发送", "Click event sent")
+                self.showToast(msg)
+                try? await Task.sleep(nanoseconds: 380_000_000)
+                await self.fetchLiveDesktopFrameAsync(silent: true)
+            } else {
+                let msg = (obj[self.lang == .zh ? "message_zh" : "message_en"] as? String)
+                    ?? (obj["message_zh"] as? String)
+                    ?? self.l10n.t("操作未执行（HTTP \(http.statusCode)）", "Action blocked (HTTP \(http.statusCode))")
                 self.showToast(msg)
             }
-            try? await Task.sleep(nanoseconds: 380_000_000)
-            await self.fetchLiveDesktopFrameAsync(silent: true)
         }
     }
 
@@ -1112,9 +1646,9 @@ class SparkStore: ObservableObject {
         do {
             try rdpContent.write(to: rdpFile, atomically: true, encoding: .utf8)
             if !NSWorkspace.shared.open(rdpFile) {
-                showToast(l10n.t("未检测到 Windows App / 微软远程桌面，请在 App Store 安装 Windows App 或使用 ToDesk 连接 \(host)", "Install Windows App (RDP) or open ToDesk to connect to \(host)"))
+                showToast(l10n.t("未检测到 Windows App / 微软远程桌面，请在 App Store 安装或使用 ToDesk 连接 \(host)", "Install Windows App (RDP) or open ToDesk to connect to \(host)"))
             } else {
-                showToast(l10n.t("已唤起远程桌面连接 \(host):3389，解锁后即可在 RTX Spark 实时操控", "Opening RDP to \(host):3389"))
+                showToast(l10n.t("已打开远程桌面连接 \(host):3389", "Opening RDP to \(host):3389"))
             }
         } catch {
             showToast(l10n.t("生成 RDP 连接文件失败：\(error.localizedDescription)", "RDP launch failed"))
@@ -1130,7 +1664,7 @@ class SparkStore: ObservableObject {
                 return
             }
         }
-        showToast(l10n.t("Mac 本机未安装 ToDesk，可点击「唤起远程桌面 (RDP)」", "ToDesk not found on Mac; try RDP"))
+        showToast(l10n.t("Mac 本机未安装 ToDesk", "ToDesk not found on Mac"))
     }
 
     func submitPrompt(overrideText: String? = nil) {
@@ -1281,11 +1815,11 @@ class SparkStore: ObservableObject {
 
     func runArchitecturePipelineTest() {
         if !connected || useDemoMode {
-            showToast(l10n.t("演示模式：三层模型架构全链路正常", "Demo: 3-tier model architecture healthy"))
+            showToast(l10n.t("演示模式：三层模型架构测试完成", "Demo: 3-tier model test complete"))
             return
         }
         testingArchitecture = true
-        showToast(l10n.t("正在执行「小模型检索路由 → 主力推理 → 视觉并存」全链路联调…", "Running 3-tier architecture pipeline test…"))
+        showToast(l10n.t("正在测试三层模型路由与推理…", "Testing 3-tier model routing & inference…"))
         guard let req = makeRequest("/v1/models/architecture/test", method: "POST", body: [:], timeout: 20) else {
             testingArchitecture = false
             return
@@ -1506,21 +2040,59 @@ class SparkStore: ObservableObject {
     }
 
     func prepareVirtualDesktop() {
-        if !connected || useDemoMode {
-            showToast(l10n.t("虚拟桌面已就绪（1920x1080）", "Virtual desktop ready (1920x1080)"))
+        if useDemoMode {
+            showToast(l10n.t("演示模式未连接真实桌面", "Demo mode is not connected to a live desktop"))
+            return
+        }
+        if !connected {
+            showToast(l10n.t("当前离线，无法检查桌面", "Offline: cannot check desktop"))
             return
         }
         if needsRTXDeploy {
             onRequestRTXDeploy?(nil, "vdesk")
             return
         }
-        guard let req = makeRequest("/v1/virtual-desktop/prepare", method: "POST", body: ["resolution": "1920x1080@60Hz"]) else { return }
+        checkingDesktop = true
+        guard let req = makeRequest("/v1/virtual-desktop/prepare", method: "POST", body: ["resolution": "1920x1080@60Hz"], timeout: 12) else {
+            checkingDesktop = false
+            return
+        }
         Task {
-            let (data, resp) = (try? await URLSession.shared.data(for: req)) ?? (Data(), URLResponse())
-            if let http = resp as? HTTPURLResponse, http.statusCode >= 400,
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let msg = json[self.lang == .zh ? "message_zh" : "message_en"] as? String {
-                self.showToast(msg)
+            defer { self.checkingDesktop = false }
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  let http = resp as? HTTPURLResponse else {
+                self.desktopFrameStale = true
+                self.desktopFrameId = nil
+                self.showToast(self.l10n.t("检查桌面失败，请确认 RTX 服务在线", "Desktop check failed"))
+                return
+            }
+            let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            if http.statusCode == 200, (json["ok"] as? Bool) != false {
+                if let frameObj = json["frame"] as? [String: Any],
+                   (frameObj["ok"] as? Bool) != false,
+                   let relURL = frameObj["url"] as? String,
+                   let imgReq = self.makeRequest(relURL) {
+                    if let (imgData, imgResp) = try? await URLSession.shared.data(for: imgReq),
+                       let imgHttp = imgResp as? HTTPURLResponse, imgHttp.statusCode == 200,
+                       let img = NSImage(data: imgData) {
+                        self.desktopScreenshotImage = img
+                        self.desktopFrameId = frameObj["frame_id"] as? String
+                        self.desktopFrameCapturedAt = Date()
+                        self.desktopFrameCapturedLabel = Self.formatClockTime(frameObj["captured_at"] as? String)
+                        self.desktopFrameStale = false
+                        self.vdeskStatusNote = nil
+                    }
+                }
+                if let msg = (json[self.lang == .zh ? "message_zh" : "message_en"] as? String) ?? (json["message_zh"] as? String) {
+                    self.showToast(msg)
+                }
+            } else {
+                self.desktopFrameStale = true
+                self.desktopFrameId = nil
+                if let msg = (json[self.lang == .zh ? "message_zh" : "message_en"] as? String) ?? (json["message_zh"] as? String) {
+                    self.vdeskStatusNote = msg
+                    self.showToast(msg)
+                }
             }
             self.refreshNow()
         }
@@ -1602,7 +2174,7 @@ class SparkStore: ObservableObject {
         }
     }
 
-    func deployToRTXAndRun(target: String, password: String, mediaRoots: [String], pendingPrompt: String?, pendingAction: String?) {
+    func deployToRTXAndRun(target: String, password: String, mediaRoots: [String], enableLan: Bool = false, pendingPrompt: String?, pendingAction: String?) {
         let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTarget.isEmpty else {
             showToast(l10n.t("请填写 RTX SSH 地址（如 user@ip）", "Please enter RTX SSH target (user@ip)"))
@@ -1611,10 +2183,10 @@ class SparkStore: ObservableObject {
         deployingToRTX = true
         deployErrorMessage = nil
         onOpenDetail?()
-        showToast(l10n.t("正在内嵌部署 RTX 服务并连通执行通道…", "Deploying RTX daemon & opening execution channel…"))
+        showToast(l10n.t("正在部署 RTX 服务…", "Deploying RTX daemon…"))
 
         Task.detached(priority: .userInitiated) {
-            let result = Self.runEmbeddedSSHDeploy(target: trimmedTarget, password: password, mediaRoots: mediaRoots)
+            let result = Self.runEmbeddedSSHDeploy(target: trimmedTarget, password: password, mediaRoots: mediaRoots, enableLan: enableLan)
             await MainActor.run {
                 self.deployingToRTX = false
                 switch result {
@@ -1624,18 +2196,23 @@ class SparkStore: ObservableObject {
                 case .success(let info):
                     self.deployErrorMessage = nil
                     self.prefs.set(trimmedTarget, forKey: "spark_last_ssh_target")
-                    self.updateConnection(url: info.url, token: info.token)
+                    self.updateSSHTunnelConnection(
+                        target: trimmedTarget,
+                        keyPath: self.sshTunnelKey,
+                        port: self.sshTunnelPort,
+                        token: info.token
+                    )
                     self.showToast(
                         self.l10n.t(
-                            "已直连 RTX（\(info.url)），正在执行指令…",
-                            "Connected to RTX (\(info.url)), executing…"
+                            "已部署并切到 SSH 隧道（\(trimmedTarget)）",
+                            "Deployed and switched to SSH tunnel (\(trimmedTarget))"
                         )
                     )
                     Task {
-                        // Wait briefly for initial /v1/summary to confirm direct connection
-                        for _ in 0..<8 {
+                        // Wait briefly for SSH tunnel & initial /v1/summary to confirm connection
+                        for _ in 0..<16 {
                             if self.connected && !self.needsRTXDeploy { break }
-                            try? await Task.sleep(nanoseconds: 250_000_000)
+                            try? await Task.sleep(nanoseconds: 350_000_000)
                         }
                         if let prompt = pendingPrompt, !prompt.isEmpty {
                             self.submitPrompt(overrideText: prompt)
@@ -1676,12 +2253,14 @@ class SparkStore: ObservableObject {
         return nil
     }
 
-    nonisolated private static func runEmbeddedSSHDeploy(target: String, password: String, mediaRoots: [String]) -> DeployOutcome {
+    nonisolated private static func runEmbeddedSSHDeploy(target: String, password: String, mediaRoots: [String], enableLan: Bool) -> DeployOutcome {
         guard let payloadRoot = resolvePayloadDirectory() else {
             return .failure("未找到内置部署包（payload），请重新编译应用")
         }
         let relFiles = [
             "daemon/spark_daemon.py",
+            "daemon/ssh_channel.py",
+            "daemon/desktop_win.py",
             "daemon/mobile_pwa.html",
             "scripts/install_windows_rtx.ps1",
         ]
@@ -1694,7 +2273,7 @@ class SparkStore: ObservableObject {
                 return .failure("缺少部署文件：\(rel)")
             }
         }
-        let pkgObj: [String: Any] = ["files": encodedFiles, "media_roots": mediaRoots]
+        let pkgObj: [String: Any] = ["files": encodedFiles, "media_roots": mediaRoots, "lan": enableLan]
         guard let jsonData = try? JSONSerialization.data(withJSONObject: pkgObj) else {
             return .failure("打包部署数据失败")
         }
@@ -1718,7 +2297,10 @@ class SparkStore: ObservableObject {
         Write-Output '[STEP 3] Running install_windows_rtx.ps1...'
         $inst=Join-Path $root 'scripts\\install_windows_rtx.ps1'
         $roots=@($pkg.media_roots)
-        if($roots.Count -gt 0){ & $inst -RegisterStartup -MediaRoots $roots } else { & $inst -RegisterStartup }
+        $instArgs=@{ RegisterStartup=$true; EmitToken=$true }
+        if($pkg.lan){ $instArgs['Lan']=$true }
+        if($roots.Count -gt 0){ $instArgs['MediaRoots']=$roots }
+        & $inst @instArgs
         """
         guard let psUTF16 = psBootstrap.data(using: .utf16LittleEndian) else {
             return .failure("编码引导脚本失败")
@@ -1728,12 +2310,6 @@ class SparkStore: ObservableObject {
         var askpassURL: URL? = nil
         defer {
             if let u = askpassURL { try? FileManager.default.removeItem(at: u) }
-        }
-
-        let targetHostPre = target.contains("@") ? String(target.split(separator: "@").last ?? "") : target
-        if !targetHostPre.isEmpty {
-            // Touch LAN via URLSession first so macOS Sequoia/Tahoe surfaces the native Local Network prompt
-            _ = Self.probeHealth(url: "http://\(targetHostPre):7860", token: "")
         }
 
         let proc = Process()
@@ -1836,41 +2412,30 @@ class SparkStore: ObservableObject {
         let outStr = String(decoding: outData, as: UTF8.self)
         let errStr = String(decoding: errData, as: UTF8.self)
         let combined = outStr + "\n" + errStr
-        try? "exit=\(proc.terminationStatus) elapsed=\(elapsed) timedOut=\(timedOut)\n--- STDOUT ---\n\(outStr)\n--- STDERR ---\n\(errStr)\n".write(
-            toFile: "/tmp/rtx-spark-deploy.log",
-            atomically: true,
-            encoding: .utf8
+        let logContent = Self.redactTokensInLog(
+            "exit=\(proc.terminationStatus) elapsed=\(elapsed) timedOut=\(timedOut)\n--- STDOUT ---\n\(outStr)\n--- STDERR ---\n\(errStr)\n"
         )
+        let logPath = "/tmp/rtx-spark-deploy.log"
+        if let logData = logContent.data(using: .utf8) {
+            try? FileManager.default.removeItem(atPath: logPath)
+            _ = FileManager.default.createFile(
+                atPath: logPath,
+                contents: logData,
+                attributes: [.posixPermissions: 0o600]
+            )
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: logPath)
+        }
         for line in combined.split(whereSeparator: { $0.isNewline }).reversed() {
             let s = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if s.hasPrefix("SPARK_DEPLOY_JSON=") {
                 let jsonStr = String(s.dropFirst("SPARK_DEPLOY_JSON=".count))
                 if let d = jsonStr.data(using: .utf8),
                    let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-                   let token = obj["token"] as? String {
+                   let token = obj["token"] as? String,
+                   !token.isEmpty, !token.hasSuffix("…") {
                     let port = (obj["port"] as? Int) ?? 7860
-                    let targetHost = target.contains("@") ? String(target.split(separator: "@").last ?? "") : target
-                    var candidates: [String] = []
-                    if !targetHost.isEmpty {
-                        candidates.append("http://\(targetHost):\(port)")
-                    }
-                    if let ips = obj["ips"] as? [String] {
-                        for ip in ips {
-                            let u = "http://\(ip):\(port)"
-                            if !candidates.contains(u) { candidates.append(u) }
-                        }
-                    }
-                    if let u = obj["url"] as? String, !candidates.contains(u) {
-                        candidates.append(u)
-                    }
-                    // Probe candidate URLs from Mac to guarantee reachability (skips WSL/Hyper-V virtual IPs)
-                    for cand in candidates {
-                        if Self.probeHealth(url: cand, token: token) {
-                            return .success(DeploySuccess(url: cand, token: token))
-                        }
-                    }
-                    let fallback = candidates.first ?? "http://\(targetHost):\(port)"
-                    return .failure("RTX 服务已启动，但 Mac 无法连到 \(fallback)（请确认 Windows 防火墙允许局域网访问端口 \(port)）")
+                    let url = (obj["url"] as? String) ?? "http://127.0.0.1:\(port)"
+                    return .success(DeploySuccess(url: url, token: token))
                 }
             }
         }
@@ -1887,32 +2452,30 @@ class SparkStore: ObservableObject {
             .split(whereSeparator: { $0.isNewline })
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && !$0.hasPrefix("#< CLIXML") && !$0.hasPrefix("<Objs ") }
-        let snippet = cleanLines.suffix(2).joined(separator: " | ")
+        let snippet = Self.redactTokensInLog(cleanLines.suffix(2).joined(separator: " | "))
         return .failure("部署未完成：\(snippet.isEmpty ? "exit \(proc.terminationStatus)" : String(snippet.prefix(120)))")
     }
 
-    nonisolated private static func probeHealth(url: String, token: String) -> Bool {
-        guard let u = URL(string: "\(url)/v1/health") else { return false }
-        var req = URLRequest(url: u, timeoutInterval: 2.5)
-        if !token.isEmpty {
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-        let sem = DispatchSemaphore(value: 0)
-        var ok = false
-        let task = URLSession.shared.dataTask(with: req) { _, resp, _ in
-            if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
-                ok = true
+    nonisolated private static func redactTokensInLog(_ text: String) -> String {
+        var result = text
+        let patterns: [(String, String)] = [
+            (#""token"\s*:\s*"[^"]*""#, #""token":"***REDACTED***""#),
+            (#"(?i)Bearer\s+[A-Za-z0-9._\-]+"#, "Bearer ***REDACTED***"),
+            (#"(?i)(token=)[^\s&"'\\]+"#, "$1***REDACTED***"),
+            (#"(--token\s+)[^\s"'\\]+"#, "$1***REDACTED***"),
+        ]
+        for (pattern, replacement) in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: []) {
+                let range = NSRange(result.startIndex..<result.endIndex, in: result)
+                result = regex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: replacement)
             }
-            sem.signal()
         }
-        task.resume()
-        _ = sem.wait(timeout: .now() + 3.0)
-        return ok
+        return result
     }
 
     func selectMonitoredModel(mode: String, model: String? = nil) {
         if !connected || useDemoMode {
-            let label = mode == "auto" ? l10n.t("已切换为智能体自动选模", "Switched to Agent Auto model selection") : l10n.t("已指定监测模型：\(model ?? "")", "Monitoring model: \(model ?? "")")
+            let label = mode == "auto" ? l10n.t("已切换为自动选择模型", "Switched to Auto model selection") : l10n.t("已选择模型：\(model ?? "")", "Selected model: \(model ?? "")")
             showToast(label)
             return
         }
@@ -2130,68 +2693,48 @@ struct LiquidGlassShell<Content: View>: View {
     }
 }
 
-// MARK: - 4-State Weather-Style Status Glyph
-struct StatusGlyph: View {
-    let state: String
-    var size: CGFloat = 20
+// MARK: - 4-State Status Indicator Dot + Label
+struct StatusDotLabel: View {
+    let state: SparkDisplayState
+    let l: L10n
     var isDark: Bool = false
 
     var body: some View {
-        let s = size / 20.0
         let c = SparkColors(isDark: isDark)
-        ZStack {
-            switch state {
-            case "running":
-                RoundedRectangle(cornerRadius: 4 * s, style: .continuous)
-                    .fill(c.primary.opacity(0.18))
-                    .overlay(RoundedRectangle(cornerRadius: 4 * s, style: .continuous).strokeBorder(c.primary, lineWidth: 1.6 * s))
-                    .frame(width: 16 * s, height: 16 * s)
-                Circle().fill(c.primary).frame(width: 5.5 * s, height: 5.5 * s)
-            case "waiting":
-                RoundedRectangle(cornerRadius: 4 * s, style: .continuous)
-                    .fill(c.warning.opacity(0.20))
-                    .overlay(RoundedRectangle(cornerRadius: 4 * s, style: .continuous).strokeBorder(c.warning, lineWidth: 1.6 * s))
-                    .frame(width: 16 * s, height: 16 * s)
-                Circle().fill(c.warning).frame(width: 5 * s, height: 5 * s).offset(x: 3 * s, y: -3 * s)
-                Capsule().fill(c.warning).frame(width: 6.5 * s, height: 1.6 * s).offset(x: -1 * s, y: 3 * s)
-            case "offline":
-                RoundedRectangle(cornerRadius: 4 * s, style: .continuous)
-                    .stroke(c.muted, style: StrokeStyle(lineWidth: 1.5 * s, dash: [3 * s, 2 * s]))
-                    .frame(width: 16 * s, height: 16 * s)
-                Capsule().fill(c.error).frame(width: 15 * s, height: 1.6 * s).rotationEffect(.degrees(-45))
-            default: // idle
-                RoundedRectangle(cornerRadius: 4 * s, style: .continuous)
-                    .strokeBorder(c.glyphIdle, lineWidth: 1.6 * s)
-                    .frame(width: 16 * s, height: 16 * s)
-                Circle().strokeBorder(c.glyphIdle, lineWidth: 1.4 * s).frame(width: 4.5 * s, height: 4.5 * s)
-            }
+        HStack(spacing: Space.s1) {
+            Circle()
+                .fill(state.dotColor(c))
+                .frame(width: Space.s2, height: Space.s2)
+            Text(state.label(l))
+                .font(.system(size: 11, weight: .regular))
+                .foregroundColor(c.muted)
         }
-        .frame(width: size, height: size)
     }
 }
 
-// MARK: - Peak-Highlighted Discrete Load Bars (Quiet Baseline + Highlighted High-Load Peaks)
+// MARK: - Peak-Highlighted Discrete Load Bars (4px grid, Radius.bar = 4)
 struct PeakBarsView: View {
     let points: [WaveformPoint]
     var isDark: Bool = false
     var body: some View {
         let c = SparkColors(isDark: isDark)
-        let bars = Array(points.suffix(18))
+        let bars = Array(points.suffix(16))
         let vals = bars.map { $0.power_w ?? 0 }
         let maxV = max(140.0, vals.max() ?? 140.0)
-        HStack(alignment: .bottom, spacing: 3) {
+        HStack(alignment: .bottom, spacing: Space.s1) {
             ForEach(Array(bars.enumerated()), id: \.offset) { _, pt in
-                let ratio = max(0.12, min(1.0, (pt.power_w ?? 0) / maxV))
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                let ratio = max(0.16, min(1.0, (pt.power_w ?? 0) / maxV))
+                RoundedRectangle(cornerRadius: Radius.bar, style: .continuous)
                     .fill(pt.is_peak ? c.primary : c.barIdle)
-                    .frame(width: 4, height: max(4, CGFloat(ratio) * 32))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: max(Space.s1, CGFloat(ratio) * Space.s6))
             }
         }
-        .frame(height: 32, alignment: .bottom)
+        .frame(height: Space.s6, alignment: .bottom)
     }
 }
 
-// MARK: - 1:1 Compact Liquid Glass Widget (200 x 200, padding 20, R=32 -> Memory + Temp + Headless State)
+// MARK: - 1:1 Compact Liquid Glass Widget (200 x 200, padding 20, R=32)
 struct CompactWidgetView: View {
     @ObservedObject var store: SparkStore
     var useLiveBlur: Bool = true
@@ -2202,10 +2745,11 @@ struct CompactWidgetView: View {
         let s = store.summary
         let l = store.l10n
         let c = store.colors
-        let offline = s.node_state == "offline"
-        let waiting = !offline && (s.pending_access_count ?? 0) > 0
-        let busy = !offline && s.node_state == "running"
-        let tint = offline ? c.error.opacity(0.10) : (waiting ? Color(hex: 0xF59E0B).opacity(0.14) : Color.clear)
+        let dispState = store.displayState
+        let offline = (dispState == .offline)
+        let attention = (dispState == .attention)
+        let running = (dispState == .running)
+        let tempAlert = !offline && (s.current?.temp_c ?? 0) >= 85.0
 
         let hasLiveMetric = !offline && s.current != nil && (s.current?.vram_used_gb != nil || s.current?.gpu_util != nil || s.current?.temp_c != nil)
         let gpuText = hasLiveMetric ? "GPU \(Int(round(s.current?.gpu_util ?? 0)))%" : "GPU —"
@@ -2215,57 +2759,63 @@ struct CompactWidgetView: View {
         let rawRatio = (hasLiveMetric && vramUsed != nil) ? min(1.0, max(0.0, (vramUsed ?? 0) / vramTotal)) : 0.0
         let vramBarRatio = hasLiveMetric ? max(0.04, rawRatio) : 0.0
         let vramBig = (hasLiveMetric && vramUsed != nil) ? String(format: "%.1f", vramUsed!) : "—"
-        let vramDenom = (hasLiveMetric && s.current?.vram_total_gb != nil) ? String(format: "/%.0fG", vramTotal) : ""
+        let vramDenom = String(format: "/ %.0f GB", vramTotal)
 
-        let badgeText = offline ? l.t("已离线", "Offline") : (waiting ? l.t("需关注", "Action") : (busy ? l.t("息屏运行", "Active") : l.t("息屏待命", "Standby")))
-        let badgeBg = offline ? c.error.opacity(store.isDarkTheme ? 0.36 : 0.14) : (waiting ? c.warningBadgeFill : (busy ? c.primary.opacity(store.isDarkTheme ? 0.36 : 0.14) : c.pillSubtleFill))
-        let badgeFg = waiting ? c.warningBadgeFg : (offline ? (store.isDarkTheme ? Color.white : c.error) : (busy ? (store.isDarkTheme ? Color.white : c.primaryBright) : c.ink))
+        let lineText: String = {
+            if offline { return l.t(s.headline_zh, s.headline_en) }
+            if (s.pending_access_count ?? 0) > 0 { return l.t("ToDesk 待放行", "ToDesk request") }
+            if s.stress_state?.active == true {
+                return s.stress_state?.phase == "verified"
+                    ? l.t("正在压测 · 已确认负载", "Stress active · verified")
+                    : l.t("正在压测 · 确认负载中", "Stress starting")
+            }
+            if running { return l.t(s.headline_zh, s.headline_en) }
+            return l.t("待命中", "On standby")
+        }()
 
-        LiquidGlassShell(width: 200, height: 200, cornerRadius: Radius.widget, tint: tint, isDark: store.isDarkTheme, useLiveBlur: useLiveBlur) {
+        LiquidGlassShell(width: 200, height: 200, cornerRadius: Radius.widget, tint: Color.clear, isDark: store.isDarkTheme, useLiveBlur: useLiveBlur) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: Space.s2) {
                     Text(s.device_name)
-                        .font(.system(size: 14.5, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(c.ink)
-                    Spacer()
-                    Text(badgeText)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(badgeFg)
-                        .padding(.horizontal, Space.s2)
-                        .frame(height: 20)
-                        .background(Capsule().fill(badgeBg))
+                        .lineLimit(1)
+                    Spacer(minLength: Space.s1)
+                    StatusDotLabel(state: dispState, l: l, isDark: store.isDarkTheme)
                 }
 
                 Spacer(minLength: Space.s2)
 
                 VStack(alignment: .leading, spacing: Space.s1) {
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        HStack(alignment: .firstTextBaseline, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
                             Text(vramBig)
-                                .font(.system(size: 32, weight: .light, design: .rounded))
-                                .monospacedDigit().foregroundColor(c.ink)
-                            if !vramDenom.isEmpty {
-                                Text(vramDenom)
-                                    .font(.system(size: 12.5, weight: .regular, design: .rounded))
-                                    .monospacedDigit().foregroundColor(c.muted)
-                            }
+                                .font(.system(size: 32, weight: .medium, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(offline ? c.disabled : c.ink)
+                            Text(vramDenom)
+                                .font(.system(size: 11, weight: .regular, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(c.disabled)
                         }
                         .fixedSize(horizontal: true, vertical: false)
                         Spacer(minLength: Space.s1)
-                        VStack(alignment: .trailing, spacing: 2) {
+                        VStack(alignment: .trailing, spacing: 0) {
                             Text(tempStr)
-                                .font(.system(size: 16, weight: .medium, design: .rounded))
-                                .monospacedDigit().foregroundColor(c.ink)
+                                .font(.system(size: 15, weight: .medium, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(tempAlert ? c.error : (offline ? c.disabled : c.ink))
                             Text(gpuText)
-                                .font(.system(size: 10.5, design: .rounded))
-                                .monospacedDigit().foregroundColor(c.muted)
+                                .font(.system(size: 11, weight: .regular, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(c.muted)
                         }
                         .fixedSize(horizontal: true, vertical: false)
                     }
 
-                    Text(offline ? l.t(s.headline_zh, s.headline_en) : (waiting ? l.t("ToDesk 待放行", "ToDesk Approval") : (busy ? l.t(s.headline_zh, s.headline_en) : l.t("无需关注 · 息屏平稳", "All calm · Headless idle"))))
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundColor(offline ? c.error : (waiting ? c.warning : c.body))
+                    Text(lineText)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundColor(offline ? c.muted : (attention ? c.warning : c.body))
                         .lineLimit(1)
                 }
 
@@ -2273,85 +2823,50 @@ struct CompactWidgetView: View {
 
                 VStack(alignment: .leading, spacing: Space.s1) {
                     HStack {
-                        Text(l.t("显存占用", "Memory"))
-                            .font(.system(size: 11, weight: .medium)).foregroundColor(c.muted)
+                        Text(l.t("显存", "VRAM"))
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundColor(c.muted)
                         Spacer()
                         Text(hasLiveMetric ? "\(Int(round(rawRatio * 100)))%" : "—")
-                            .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                            .monospacedDigit().foregroundColor(c.ink)
+                            .font(.system(size: 11, weight: .regular, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(c.muted)
                     }
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(c.barTrack)
+                            RoundedRectangle(cornerRadius: Radius.bar, style: .continuous)
+                                .fill(c.barTrack)
                             if hasLiveMetric {
-                                Capsule()
-                                    .fill(waiting ? c.warning : (busy ? c.primary : c.muted))
-                                    .frame(width: max(8, geo.size.width * CGFloat(vramBarRatio)))
+                                RoundedRectangle(cornerRadius: Radius.bar, style: .continuous)
+                                    .fill(attention ? c.warning : (running ? c.primary : c.muted))
+                                    .frame(width: max(Space.s2, geo.size.width * CGFloat(vramBarRatio)))
                             }
                         }
                     }
-                    .frame(height: 4)
+                    .frame(height: Space.s1)
                 }
             }
             .contentShape(Rectangle())
             .onTapGesture { onOpenDetail() }
-            .contextMenu { Button(l.t("选项…", "Options…"), action: onMenu) }
+            .contextMenu { Button(l.t("设置…", "Settings…"), action: onMenu) }
         }
     }
 }
 
-// MARK: - Calm Continuous Breathing Indicator + Clickable Model Picker Menu
-struct SparkThinkingPulse: View {
+// MARK: - Calm Working Indicator (no breathing/marquee animation)
+struct SparkWorkingIndicator: View {
     let label: String
     var isDark: Bool = false
-    var animate: Bool = true
     var body: some View {
         let c = SparkColors(isDark: isDark)
-        if animate {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
-                let t = context.date.timeIntervalSinceReferenceDate
-                let breath = 0.5 + 0.5 * sin(t * 2.4)
-                let shimmerCenter = 0.5 + 0.48 * sin(t * 1.55)
-                HStack(spacing: 10) {
-                    ZStack {
-                        Circle()
-                            .fill(c.primary.opacity(0.14 + 0.22 * breath))
-                            .frame(width: 16, height: 16)
-                            .scaleEffect(0.86 + 0.24 * breath)
-                        Circle()
-                            .fill(c.primary.opacity(0.72 + 0.28 * breath))
-                            .frame(width: 6.5, height: 6.5)
-                    }
-                    .frame(width: 18, height: 18)
-
-                    Text(label)
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: c.muted, location: max(0.0, shimmerCenter - 0.32)),
-                                    .init(color: c.shimmerPeak, location: shimmerCenter),
-                                    .init(color: c.muted, location: min(1.0, shimmerCenter + 0.32)),
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        } else {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle().fill(c.primary.opacity(0.24)).frame(width: 16, height: 16)
-                    Circle().fill(c.primary).frame(width: 6.5, height: 6.5)
-                }
-                .frame(width: 18, height: 18)
-                Text(label)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundColor(c.body)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        HStack(spacing: Space.s2) {
+            Circle()
+                .fill(c.primary)
+                .frame(width: Space.s2, height: Space.s2)
+            Text(label)
+                .font(.system(size: 13, weight: .regular))
+                .foregroundColor(c.body)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -2374,21 +2889,21 @@ struct MacTrafficLights: View {
                             endPoint: .bottom
                         )
                     )
-                    .overlay(Circle().strokeBorder(rim, lineWidth: 0.7))
+                    .overlay(Circle().strokeBorder(rim, lineWidth: 1))
                 if store.hoveringTrafficLights {
                     Image(systemName: glyph)
-                        .font(.system(size: 7.2, weight: .bold))
+                        .font(.system(size: 7, weight: .bold))
                         .foregroundColor(Color.black.opacity(0.62))
                 }
             }
-            .frame(width: 12, height: 12)
+            .frame(width: Space.s3, height: Space.s3)
         }
         .buttonStyle(.plain)
         .help(helpText)
     }
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: Space.s2) {
             dot(fill: Color(hex: 0xFF5F57), rim: Color(hex: 0xE0443E), glyph: "xmark", helpText: "隐藏到菜单栏", action: onClose)
             dot(fill: Color(hex: 0xFEBC2E), rim: Color(hex: 0xDEA123), glyph: "minus", helpText: "收起 / 最小化", action: onMinimize)
             dot(fill: Color(hex: 0x28C840), rim: Color(hex: 0x1AAB29), glyph: "arrow.up.left.and.arrow.down.right", helpText: "展开 / 切换宽窄", action: onZoom)
@@ -2422,7 +2937,7 @@ func prettyModelName(_ raw: String) -> String {
     let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if s.isEmpty { return "Ollama" }
     if s.hasPrefix("cloud:") {
-        return "☁ " + String(s.dropFirst("cloud:".count))
+        return String(s.dropFirst("cloud:".count))
     }
     let low = s.lowercased()
     if low.contains("wepocketmodel") || low.contains("wepocket") { return "WePocket-2B" }
@@ -2448,6 +2963,16 @@ func prettyModelName(_ raw: String) -> String {
     return tail
 }
 
+func cleanJargonText(_ raw: String) -> String {
+    raw
+        .replacingOccurrences(of: "①", with: "")
+        .replacingOccurrences(of: "②", with: "")
+        .replacingOccurrences(of: "③", with: "")
+        .replacingOccurrences(of: "☁", with: "")
+        .replacingOccurrences(of: "  ", with: " ")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
 struct ModelPickerMenu: View {
     @ObservedObject var store: SparkStore
     var compact: Bool = true
@@ -2458,24 +2983,28 @@ struct ModelPickerMenu: View {
         let active = store.summary.inference?.selected_model ?? ""
         let mode = store.summary.inference?.selection_mode ?? "auto"
         let shortLabel: String = {
-            if active.isEmpty { return "Ollama" }
+            if mode == "auto" { return l.t("自动", "Auto") }
+            if active.isEmpty { return l.t("自动", "Auto") }
             let pretty = prettyModelName(active)
             return compact ? String(pretty.prefix(15)) : pretty
         }()
-        let runnable = (store.inventory.windows + store.inventory.wsl).filter { $0.runnable ?? ($0.location == "ollama") }
+        let allRunnable = (store.inventory.windows + store.inventory.wsl).filter { $0.runnable ?? ($0.location == "ollama") }
+        let visibleModels = store.experimentalFeaturesEnabled
+            ? allRunnable
+            : allRunnable.filter { $0.backend != "cloud_api" }
 
         Menu {
             Button(action: { store.selectMonitoredModel(mode: "auto") }) {
-                Text((mode == "auto" ? "✓ " : "") + l.t("组织架构自动调度", "Org Auto-Route"))
+                Text((mode == "auto" ? "✓ " : "") + l.t("自动", "Auto"))
             }
-            if !runnable.isEmpty {
+            if !visibleModels.isEmpty {
                 Divider()
-                ForEach(runnable) { m in
+                ForEach(visibleModels) { m in
                     let isSel = (mode == "manual" && active == m.name)
-                    let visTag = (m.supports_vision == true) ? l.t(" · 看图", " · Vision") : ""
+                    let visTag = (m.supports_vision == true) ? l.t(" · 能看图", " · Vision") : ""
                     let szTag: String = (m.backend == "cloud_api")
-                        ? l.t(" · 云端0G", " · Cloud 0G")
-                        : (m.size_gb.map { String(format: " (%.1fG)", $0) } ?? "")
+                        ? l.t(" · 云端", " · Cloud")
+                        : (m.size_gb.map { String(format: " (%.1f GB)", $0) } ?? "")
                     Button(action: { store.selectMonitoredModel(mode: "manual", model: m.name) }) {
                         Text("\(isSel ? "✓ " : "")\(prettyModelName(m.name))\(szTag)\(visTag)")
                     }
@@ -2483,21 +3012,19 @@ struct ModelPickerMenu: View {
             }
         } label: {
             Text(shortLabel)
-                .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold))
-                .foregroundColor(active.hasPrefix("cloud:") ? c.primaryBright : c.ink)
+                .font(.system(size: 11, weight: .regular))
+                .foregroundColor(c.muted)
                 .lineLimit(1)
-                .padding(.horizontal, Space.s2)
-                .frame(height: compact ? 22 : 26)
-                .background(Capsule().fill(active.hasPrefix("cloud:") ? c.primary.opacity(0.14) : c.pillSubtleFill))
-                .overlay(Capsule().strokeBorder(active.hasPrefix("cloud:") ? c.primary.opacity(0.35) : c.slotBorder, lineWidth: 0.8))
+                .padding(.horizontal, Space.s1)
+                .frame(height: Space.s6)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help(l.t("切换对话模型（本地 / 云端）", "Switch active model"))
+        .help(l.t("选择对话模型", "Select chat model"))
     }
 }
 
-// MARK: - 2:1 Expanded Liquid Glass Widget (420 x 200, exact 200*2 + 20, R=32 -> nested R=12)
+// MARK: - 2:1 Expanded Liquid Glass Widget (420 x 200, padding 20, R=32 -> nested R=12)
 struct ExpandedWidgetView: View {
     @ObservedObject var store: SparkStore
     var useLiveBlur: Bool = true
@@ -2510,49 +3037,64 @@ struct ExpandedWidgetView: View {
         let s = store.summary
         let l = store.l10n
         let c = store.colors
-        let offline = s.node_state == "offline"
-        let waiting = !offline && (s.pending_access_count ?? 0) > 0
+        let dispState = store.displayState
+        let offline = (dispState == .offline)
+        let pendingCount = offline ? 0 : (s.pending_access_count ?? 0)
         let hasLiveMetric = !offline && s.current != nil && (s.current?.vram_used_gb != nil || s.current?.gpu_util != nil || s.current?.temp_c != nil)
         let gpuPct = Int(round(s.current?.gpu_util ?? 0))
-        let vramUsed = s.current?.vram_used_gb ?? 0
+        let tempVal = s.current?.temp_c
+        let tempAlert = !offline && (tempVal ?? 0) >= 85.0
+        let vramUsed = s.current?.vram_used_gb
         let vramTotal = s.current?.vram_total_gb ?? 48.0
-        let modelTag: String = {
-            if let m = s.inference?.selected_model, !m.isEmpty {
-                return String(m.split(separator: ":").first ?? Substring(m))
-            }
-            return l.t("Ollama", "Ollama")
-        }()
-        let pullActive = s.model_pull?.running == true
-        let selfCheckActive = s.self_check?.running == true
-        let archTestActive = s.model_org?.last_test?.running == true
-        let stressActive = s.stress_state?.active == true
-        let taskRunning = s.primary_task?.status == "running"
+        let vramBig = (hasLiveMetric && vramUsed != nil) ? String(format: "%.1f", vramUsed!) : "—"
+        let vramDenom = String(format: "/ %.0f GB", vramTotal)
+        let tempStr = (hasLiveMetric && tempVal != nil) ? String(format: "%.0f°", tempVal!) : "—"
+        let gpuStr = hasLiveMetric ? "GPU \(gpuPct)%" : "GPU —"
 
         let activeHeadline: String = {
-            if pullActive {
+            if offline {
+                return l.t(s.headline_zh, s.headline_en)
+            }
+            if s.model_pull?.running == true {
                 let tag = prettyModelName(s.model_pull?.model ?? "")
                 let pct = s.model_pull?.percent ?? 0
                 return l.t("拉取 \(pct)% · \(tag)", "Pulling \(pct)% · \(tag)")
             }
-            if selfCheckActive {
-                return l.t("模型自检 \(s.self_check?.done ?? 0)/\(s.self_check?.total ?? 0)", "Self-Check \(s.self_check?.done ?? 0)/\(s.self_check?.total ?? 0)")
+            if s.stress_state?.active == true {
+                if s.stress_state?.phase == "verified" {
+                    return l.t("正在压测 · 已确认 GPU 负载", "Stress test · GPU load verified")
+                }
+                return l.t("正在压测 · 正在确认负载", "Stress test · verifying load")
             }
-            if archTestActive {
-                return l.t("三层架构联调中…", "Testing 3-tier pipeline…")
+            if pendingCount > 0 {
+                if let first = s.pending_access?.first {
+                    return l.t("\(first.requester) 请求通过 \(first.tool) 接入", "\(first.requester_en) requested \(first.tool) access")
+                }
+                return l.t("有 \(pendingCount) 个待放行请求", "\(pendingCount) pending access request(s)")
             }
-            if stressActive {
-                return l.t("运行中 · \(s.stress_state?.target_name ?? "双烤压测")", "Active · \(s.stress_state?.target_name ?? "Stress")")
+            if let pt = s.primary_task, pt.status == "running" {
+                return l.t(pt.title_zh, pt.title_en)
             }
-            return l.t(s.headline_zh, s.headline_en)
+            if dispState == .running {
+                return l.t(s.headline_zh, s.headline_en)
+            }
+            return l.t("待命中，随时可以开始任务", "Standing by, ready for tasks")
+        }()
+
+        let peakFooter: String = {
+            let peakT = s.peaks?.temp_c.map { String(format: "%.0f°", $0) } ?? "—"
+            let peakV = (s.peaks?.vram_used_gb ?? vramUsed).map { String(format: "%.1f GB", $0) } ?? "—"
+            return l.t("高点 \(peakT) · \(peakV)", "Peak \(peakT) · \(peakV)")
         }()
 
         LiquidGlassShell(
             width: 420, height: 200, cornerRadius: Radius.widget,
-            tint: offline ? c.error.opacity(0.08) : (waiting || stressActive ? Color(hex: 0xF59E0B).opacity(0.10) : Color.clear),
+            tint: Color.clear,
             isDark: store.isDarkTheme,
             useLiveBlur: useLiveBlur
         ) {
             VStack(alignment: .leading, spacing: 0) {
+                // Header: Title + Status + single ••• menu
                 HStack(alignment: .center, spacing: Space.s2) {
                     if useLiveBlur {
                         MacTrafficLights(
@@ -2561,255 +3103,93 @@ struct ExpandedWidgetView: View {
                             onMinimize: { onMinimize?() ?? onHide?() },
                             onZoom: onOpenDetail
                         )
-                    } else {
-                        StatusGlyph(state: offline ? "offline" : (waiting ? "waiting" : s.node_state), size: 16, isDark: store.isDarkTheme)
                     }
-                    HStack(spacing: Space.s1) {
-                        Text(s.device_name)
-                            .font(.system(size: 14.5, weight: .semibold)).foregroundColor(c.ink)
-                        if let vd = s.virtual_desktop {
-                            let modeLabel: String = {
-                                if vd.remote_control_active { return l.t("ToDesk 远控", "ToDesk") }
-                                if vd.session_state == "ssh_monitor" { return l.t("实时监测", "Live SSH") }
-                                if vd.session_state == "locked" || vd.session_locked == true { return l.t("息屏锁屏", "Locked") }
-                                if vd.display_ready { return l.t("虚拟屏就绪", "VDesk Ready") }
-                                return l.t("无屏模式", "Headless")
-                            }()
-                            Text(modeLabel)
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundColor(vd.remote_control_active ? c.warningBadgeFg : c.ink)
-                                .padding(.horizontal, 7)
-                                .frame(height: 19)
-                                .background(Capsule().fill(vd.remote_control_active ? c.warningBadgeFill : c.pillSubtleFill))
-                        }
-                    }
-                    Spacer()
-                    HStack(spacing: Space.s2) {
-                        if offline {
-                            Text(l.t("已离线", "Offline"))
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundColor(store.isDarkTheme ? Color.white : c.error)
-                                .padding(.horizontal, Space.s2)
-                                .frame(height: 20)
-                                .background(Capsule().fill(c.error.opacity(store.isDarkTheme ? 0.38 : 0.14)))
-                        } else if pullActive {
-                            Button(action: {
-                                store.activeTab = 2
-                                onOpenDetail()
-                            }) {
-                                Text(l.t("拉取 \(s.model_pull?.percent ?? 0)%", "Pull \(s.model_pull?.percent ?? 0)%"))
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundColor(c.accentFg)
-                                    .padding(.horizontal, Space.s2)
-                                    .frame(height: 20)
-                                    .background(Capsule().fill(c.primary))
-                            }.buttonStyle(.plain)
-                        } else if stressActive {
-                            Button(action: onOpenDetail) {
-                                Text(l.t("双烤中", "Stress"))
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundColor(c.warningBadgeFg)
-                                    .padding(.horizontal, Space.s2)
-                                    .frame(height: 20)
-                                    .background(Capsule().fill(c.warningBadgeFill))
-                            }.buttonStyle(.plain)
-                        } else if waiting {
-                            Button(action: onOpenDetail) {
-                                Text(l.t("需放行 \(s.pending_access_count ?? 1)", "\(s.pending_access_count ?? 1) Pending"))
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundColor(c.warningBadgeFg)
-                                    .padding(.horizontal, Space.s2)
-                                    .frame(height: 20)
-                                    .background(Capsule().fill(c.warningBadgeFill))
-                            }.buttonStyle(.plain)
-                        } else if taskRunning || selfCheckActive || archTestActive {
-                            Button(action: onOpenDetail) {
-                                Text(l.t("进行中", "Working"))
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundColor(c.accentFg)
-                                    .padding(.horizontal, Space.s2)
-                                    .frame(height: 20)
-                                    .background(Capsule().fill(c.primary))
-                            }.buttonStyle(.plain)
-                        } else {
-                            Text(l.t("无需关注", "All Calm"))
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundColor(c.muted)
-                                .padding(.horizontal, Space.s2)
-                                .frame(height: 20)
-                                .background(Capsule().fill(c.pillFill))
-                        }
-                        if useLiveBlur {
-                            Button(action: { store.toggleTheme() }) {
-                                Image(systemName: store.isDarkTheme ? "sun.max" : "moon")
-                                    .font(.system(size: 11.5, weight: .medium)).foregroundColor(c.muted)
-                            }.buttonStyle(.plain).help(l.t("切换浅色 / 深色配色", "Toggle Light / Dark theme"))
-                        }
+                    Text(s.device_name)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(c.ink)
+                    Spacer(minLength: Space.s2)
+                    HStack(spacing: Space.s3) {
+                        StatusDotLabel(state: dispState, l: l, isDark: store.isDarkTheme)
                         Button(action: onMenu) {
-                            Image(systemName: "ellipsis.circle")
-                                .font(.system(size: 14)).foregroundColor(c.muted)
-                        }.buttonStyle(.plain)
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 15, weight: .regular))
+                                .foregroundColor(c.disabled)
+                                .frame(width: Space.s6, height: Space.s5)
+                        }
+                        .buttonStyle(.plain)
+                        .help(l.t("设置与选项", "Settings & options"))
                     }
                 }
 
-                Spacer(minLength: Space.s3)
-
-                HStack(alignment: .center, spacing: Space.s4) {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        VStack(alignment: .leading, spacing: Space.s1) {
-                            HStack(spacing: Space.s2) {
-                                if pullActive || selfCheckActive || archTestActive || taskRunning || stressActive {
-                                    Circle()
-                                        .fill(stressActive ? c.warning : c.primary)
-                                        .frame(width: 7, height: 7)
-                                }
-                                Text(activeHeadline)
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundColor(offline ? c.error : (pullActive || taskRunning ? c.primaryBright : c.ink))
-                                    .lineLimit(1)
-                                if !pullActive, let count = s.primary_task?.results?.count, count > 0 {
-                                    Text(l.t("\(count) 片段", "\(count) clips"))
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundColor(c.accentFg)
-                                        .padding(.horizontal, Space.s2)
-                                        .frame(height: 19)
-                                        .background(Capsule().fill(c.primary))
-                                }
-                            }
-                            Text(
-                                hasLiveMetric
-                                    ? String(format: l.t("GPU %d%% · 显存 %.1f/%.0fG · %d°C · %.0fW", "GPU %d%% · VRAM %.1f/%.0fG · %d°C · %.0fW"), gpuPct, vramUsed, vramTotal, Int(round(s.current?.temp_c ?? 0)), s.current?.power_w ?? 0)
-                                    : l.t("GPU — · 显存 — · 温度 —", "GPU — · VRAM — · Temp —")
-                            )
-                                .font(.system(size: 11.5, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundColor(c.muted)
-                                .lineLimit(1)
-                        }
-
-                        // Clear live progress bar ONLY when an activity is genuinely running; otherwise show live process strip!
-                        if pullActive {
-                            let pct = Double(s.model_pull?.percent ?? 0) / 100.0
-                            GeometryReader { g in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(c.barTrack)
-                                    Capsule().fill(c.primary).frame(width: max(8, g.size.width * CGFloat(pct)))
-                                }
-                            }
-                            .frame(height: 5)
-                        } else if selfCheckActive, let tot = s.self_check?.total, tot > 0 {
-                            let ratio = Double(s.self_check?.done ?? 0) / Double(tot)
-                            GeometryReader { g in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(c.barTrack)
-                                    Capsule().fill(c.primary).frame(width: max(8, g.size.width * CGFloat(ratio)))
-                                }
-                            }
-                            .frame(height: 5)
-                        } else if taskRunning, let pt = s.primary_task {
-                            HStack(spacing: Space.s1) {
-                                ForEach(0..<max(1, pt.step_total), id: \.self) { i in
-                                    RoundedRectangle(cornerRadius: Radius.segment, style: .continuous)
-                                        .fill(i < pt.step_index ? c.primary : c.barTrack)
-                                        .frame(height: 5)
-                                }
-                            }
-                        } else if let procs = s.external_processes, !procs.isEmpty {
-                            let procNames = Array(NSOrderedSet(array: procs.map { $0.name }).array as? [String] ?? []).prefix(4)
-                            HStack(spacing: 4) {
-                                Text(l.t("进程", "Procs"))
-                                    .font(.system(size: 10, weight: .semibold)).foregroundColor(c.disabled)
-                                ForEach(Array(procNames), id: \.self) { pname in
-                                    Text(pname)
-                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                        .foregroundColor(c.body)
-                                        .padding(.horizontal, 6).frame(height: 17)
-                                        .background(Capsule().fill(c.pillFill))
-                                }
-                            }
-                        }
+                // Main Metric Row: VRAM big hero + Temp / GPU%
+                HStack(alignment: .bottom, spacing: Space.s3) {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
+                        Text(vramBig)
+                            .font(.system(size: 40, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(offline ? c.disabled : c.ink)
+                        Text(vramDenom)
+                            .font(.system(size: 15, weight: .regular, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(c.disabled)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if pullActive || selfCheckActive || archTestActive {
-                            store.activeTab = 2
-                        }
-                        onOpenDetail()
-                    }
-
-                    VStack(alignment: .trailing, spacing: Space.s1) {
-                        PeakBarsView(points: s.waveform ?? [], isDark: store.isDarkTheme)
-                        Text(s.peaks?.temp_c.map { String(format: l.t("高点 %.0f°C · %.1fG", "Peak %.0f°C · %.1fG"), $0, s.peaks?.vram_used_gb ?? vramUsed) } ?? l.t("等待采样", "Waiting"))
-                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    Spacer(minLength: Space.s2)
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text(tempStr)
+                            .font(.system(size: 20, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(tempAlert ? c.error : (offline ? c.disabled : c.ink))
+                        Text(gpuStr)
+                            .font(.system(size: 11, weight: .regular, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(c.muted)
                     }
-                    .fixedSize(horizontal: true, vertical: false)
                 }
+                .padding(.top, Space.s3)
+                .contentShape(Rectangle())
+                .onTapGesture { onOpenDetail() }
 
-                Spacer(minLength: Space.s4)
+                // One-line truthful activity summary
+                Text(activeHeadline)
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundColor(c.body)
+                    .lineLimit(1)
+                    .padding(.top, Space.s1)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onOpenDetail() }
 
-                HStack(spacing: Space.s2) {
-                    if useLiveBlur {
-                        Button(action: { store.captureMacScreenshotAttachment() }) {
-                            HStack(spacing: 3) {
-                                Image(systemName: "camera.viewfinder")
-                                    .font(.system(size: 13, weight: .medium))
-                                if !store.pendingAttachments.isEmpty {
-                                    Text("\(store.pendingAttachments.count)")
-                                        .font(.system(size: 10, weight: .bold))
-                                }
-                            }
-                            .foregroundColor(store.pendingAttachments.isEmpty ? c.muted : c.primary)
+                Spacer(minLength: Space.s2)
+
+                // Footer: Waveform + Peak (online) OR Honest Offline Note + Reconnect (offline)
+                if offline {
+                    HStack {
+                        Text(l.t("不会用演示数据填充", "No fake demo data"))
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundColor(c.muted)
+                        Spacer()
+                        Button(action: { store.reconnectNow() }) {
+                            Text(l.t("重新连接", "Reconnect"))
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundColor(c.primary)
                         }
                         .buttonStyle(.plain)
-                        .help(l.t("框选截图发给 RTX 看图模型（支持 ⌘V 粘贴图片）", "Capture screenshot for RTX vision (or ⌘V paste image)"))
-                        TextField(
-                            store.pendingAttachments.isEmpty
-                                ? l.t("提问、贴图或发指令（双烤/查素材）…", "Chat, attach screenshot, or run tool…")
-                                : l.t("已附带 \(store.pendingAttachments.count) 张图，输入问题或回车发送…", "\(store.pendingAttachments.count) image(s) ready — ask or press Return…"),
-                            text: $store.promptText
-                        )
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
-                            .foregroundColor(c.ink)
-                            .onSubmit { store.submitPrompt() }
-                    } else {
-                        Image(systemName: "sparkle")
-                            .font(.system(size: 12, weight: .medium)).foregroundColor(c.muted)
-                        Text(l.t("提问、贴图或发指令（双烤/查素材）…", "Chat, attach screenshot, or run tool…"))
-                            .font(.system(size: 12))
+                    }
+                } else {
+                    PeakBarsView(points: s.waveform ?? [], isDark: store.isDarkTheme)
+                        .contentShape(Rectangle())
+                        .onTapGesture { onOpenDetail() }
+                    HStack {
+                        Text(l.t("最近 1 小时", "Last 1 hour"))
+                            .font(.system(size: 11, weight: .regular))
                             .foregroundColor(c.muted)
-                            .lineLimit(1)
-                        Spacer(minLength: Space.s1)
+                        Spacer()
+                        Text(peakFooter)
+                            .font(.system(size: 11, weight: .regular, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(c.muted)
                     }
-                    if useLiveBlur {
-                        ModelPickerMenu(store: store, compact: true)
-                    } else {
-                        Text(modelTag)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(c.ink)
-                            .padding(.horizontal, Space.s2)
-                            .frame(height: 20)
-                            .background(Capsule().fill(c.pillSubtleFill))
-                    }
-                    Button(action: { store.submitPrompt() }) {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 20))
-                            .foregroundColor(c.primary)
-                    }.buttonStyle(.plain)
+                    .padding(.top, Space.s1)
                 }
-                .padding(.horizontal, Space.s3)
-                .frame(height: 36)
-                .background(
-                    RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
-                        .fill(c.composerFill)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
-                                .strokeBorder(c.composerBorder, lineWidth: 1)
-                        )
-                )
             }
         }
     }
@@ -2859,146 +3239,75 @@ struct UnifiedSparkWindowView: View {
 struct DetailDrawerView: View {
     @ObservedObject var store: SparkStore
     var useLiveBlur: Bool = true
+    var showcase: Bool = false
+    var showcaseTasks: [ManagedTask] = []
     var onClose: () -> Void
     var onHide: (() -> Void)? = nil
     var onMenu: (() -> Void)? = nil
+
+    private func capabilityKey(for taskType: String?) -> String? {
+        switch taskType {
+        case "dual_stress": return "dual_stress"
+        case "app_action": return "tool_launch"
+        case "media_search": return "media_search"
+        case "desktop_screenshot": return "desktop_screenshot"
+        case "virtual_desktop_prepare": return "virtual_desktop"
+        case "inference_probe": return "inference_probe"
+        case "llm_chat": return "llm_chat"
+        case "model_pull": return "model_pull"
+        case "shell_exec": return "shell_exec"
+        default: return nil
+        }
+    }
 
     var body: some View {
         let l = store.l10n
         let s = store.summary
         let c = store.colors
-        let panelW: CGFloat = useLiveBlur ? (store.isWideDrawer ? 660 : 520) : 420
-        let panelH: CGFloat = useLiveBlur ? 640 : 420
-        let offline = s.node_state == "offline"
-        let hasLiveMetric = !offline && s.current != nil && (s.current?.vram_used_gb != nil || s.current?.gpu_util != nil || s.current?.temp_c != nil)
-        let gpuPct = Int(round(s.current?.gpu_util ?? 0))
-        let vramUsed = s.current?.vram_used_gb ?? 0
-        let vramTotal = s.current?.vram_total_gb ?? 48.0
+        let panelW: CGFloat = useLiveBlur ? (store.isWideDrawer ? 660 : 520) : (showcase ? 520 : 420)
+        let panelH: CGFloat? = useLiveBlur ? 640 : (showcase ? nil : 420)
 
         LiquidGlassShell(
             width: panelW, height: panelH, cornerRadius: Radius.drawer,
             tint: Color.clear, surfaceStyle: .frostedDrawer, isDark: store.isDarkTheme, useLiveBlur: useLiveBlur
         ) {
             VStack(alignment: .leading, spacing: Space.s3) {
-                // Integrated Header with Native macOS Traffic Lights + Title-Bar-Only Window Drag (body stays 100% free for drag & drop!)
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    HStack(spacing: Space.s2) {
-                        if useLiveBlur {
-                            MacTrafficLights(
-                                store: store,
-                                onClose: { onHide?() ?? onClose() },
-                                onMinimize: onClose,
-                                onZoom: { store.toggleWideDrawer() }
-                            )
-                            .padding(.trailing, 2)
-                        } else {
-                            StatusGlyph(state: offline ? "offline" : ((s.pending_access_count ?? 0) > 0 ? "waiting" : s.node_state), size: 16, isDark: store.isDarkTheme)
-                        }
-                        Text(s.device_name)
-                            .font(.system(size: 15, weight: .semibold)).foregroundColor(c.ink)
-                            .allowsHitTesting(false)
-                        if let vd = s.virtual_desktop {
-                            let modeLabel: String = {
-                                if vd.remote_control_active { return l.t("ToDesk 远控", "ToDesk") }
-                                if vd.session_state == "ssh_monitor" { return l.t("实时监测", "Live SSH") }
-                                if vd.session_state == "locked" || vd.session_locked == true { return l.t("息屏锁屏", "Locked") }
-                                if vd.display_ready { return l.t("虚拟屏就绪", "VDesk Ready") }
-                                return l.t("无屏模式", "Headless")
-                            }()
-                            Text(modeLabel)
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundColor(vd.remote_control_active ? c.warningBadgeFg : c.ink)
-                                .padding(.horizontal, 7).frame(height: 20)
-                                .background(Capsule().fill(vd.remote_control_active ? c.warningBadgeFill : c.pillSubtleFill))
-                                .allowsHitTesting(false)
-                        }
-                        Spacer()
-                        if useLiveBlur {
-                            Button(action: { store.toggleTheme() }) {
-                                Image(systemName: store.isDarkTheme ? "sun.max.fill" : "moon.fill")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(c.ink)
-                                    .frame(width: 26, height: 24)
-                                    .background(Capsule().fill(c.pillFill))
-                            }.buttonStyle(.plain).help(l.t("切换纯净浅白 / 深色夜幕配色", "Toggle Light / Dark theme"))
-
-                            HStack(spacing: 4) {
-                                Button(action: { store.adjustChatFont(-1) }) {
-                                    Text("A-")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(c.ink)
-                                        .padding(.horizontal, 6).frame(height: 24)
-                                        .background(Capsule().fill(c.pillFill))
-                                }.buttonStyle(.plain).help(l.t("缩小字号", "Smaller text"))
-                                Button(action: { store.adjustChatFont(1) }) {
-                                    Text("A+")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(c.ink)
-                                        .padding(.horizontal, 6).frame(height: 24)
-                                        .background(Capsule().fill(c.pillFill))
-                                }.buttonStyle(.plain).help(l.t("放大字号", "Larger text"))
-                            }
-                        }
-                        Button(action: { store.setLanguage(store.lang == .zh ? .en : .zh) }) {
-                            Text(store.lang == .zh ? "EN" : "中文")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(c.ink)
-                                .padding(.horizontal, Space.s2).frame(height: 24)
-                                .background(Capsule().fill(c.pillFill))
-                        }.buttonStyle(.plain)
-                        if let menuFn = onMenu {
-                            Button(action: menuFn) {
-                                Image(systemName: "ellipsis.circle")
-                                    .font(.system(size: 15)).foregroundColor(c.muted)
-                            }.buttonStyle(.plain)
-                        }
-                        Button(action: onClose) {
-                            HStack(spacing: 3) {
-                                Image(systemName: "chevron.up")
-                                    .font(.system(size: 10.5, weight: .bold))
-                                if useLiveBlur {
-                                    Text(l.t("收起", "Fold"))
-                                        .font(.system(size: 11, weight: .semibold))
-                                }
-                            }
-                            .foregroundColor(c.ink)
-                            .padding(.horizontal, Space.s2).frame(height: 24)
-                            .background(Capsule().fill(c.pillFill))
-                        }.buttonStyle(.plain).help(l.t("收起回 2:1 桌面小组件", "Collapse back to 2:1 widget"))
-                    }
-
+                // Clean Header: Traffic Lights + RTX Spark + 4-State Status + single ••• menu
+                HStack(spacing: Space.s2) {
                     if useLiveBlur {
-                        HStack(spacing: Space.s2) {
-                            Text(
-                                hasLiveMetric
-                                    ? String(format: l.t("GPU %d%% · 显存 %.1f/%.0fG · %d°C · %.0fW", "GPU %d%% · VRAM %.1f/%.0fG · %d°C · %.0fW"), gpuPct, vramUsed, vramTotal, Int(round(s.current?.temp_c ?? 0)), s.current?.power_w ?? 0)
-                                    : l.t("GPU — · 显存 — · 温度 —", "GPU — · VRAM — · Temp —")
-                            )
-                                .font(.system(size: 11.5, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundColor(c.muted)
-                            Spacer()
-                            if s.model_pull?.running == true {
-                                Text(l.t("拉取中 \(s.model_pull?.percent ?? 0)%", "Pulling \(s.model_pull?.percent ?? 0)%"))
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundColor(c.primary)
-                            } else {
-                                Text(l.t(s.headline_zh, s.headline_en))
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundColor(offline ? c.error : c.primaryBright)
-                                    .lineLimit(1)
-                            }
-                        }
+                        MacTrafficLights(
+                            store: store,
+                            onClose: { onHide?() ?? onClose() },
+                            onMinimize: onClose,
+                            onZoom: { store.toggleWideDrawer() }
+                        )
+                    }
+                    Text(s.device_name)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(c.ink)
                         .allowsHitTesting(false)
+                    StatusDotLabel(state: store.displayState, l: l, isDark: store.isDarkTheme)
+                        .allowsHitTesting(false)
+                    Spacer()
+                    if onMenu != nil || showcase {
+                        Button(action: { onMenu?() }) {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 15, weight: .regular))
+                                .foregroundColor(c.disabled)
+                                .frame(width: Space.s6, height: Space.s6)
+                        }
+                        .buttonStyle(.plain)
+                        .help(l.t("设置与选项", "Settings & options"))
                     }
-                }
-                .overlay(alignment: .top) {
                     if useLiveBlur {
-                        Capsule()
-                            .fill(c.slotBorder.opacity(0.9))
-                            .frame(width: 34, height: 3.5)
-                            .offset(y: -12)
-                            .allowsHitTesting(false)
+                        Button(action: onClose) {
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(c.muted)
+                                .frame(width: Space.s6, height: Space.s6)
+                        }
+                        .buttonStyle(.plain)
+                        .help(l.t("收起为桌面小组件", "Collapse to desktop widget"))
                     }
                 }
                 .background(
@@ -3007,98 +3316,120 @@ struct DetailDrawerView: View {
                             WindowTitleDragHandle()
                                 .padding(.top, -Space.s5)
                                 .padding(.horizontal, -Space.s5)
-                                .padding(.bottom, -6)
+                                .padding(.bottom, -Space.s2)
                         }
                     }
                 )
 
-                // Segmented 3 Tabs
-                HStack(spacing: Space.s2) {
-                    tabBtn(0, l.t("跟进与对话", "Feed & Chat"))
-                    tabBtn(1, l.t("虚拟屏与操控", "VDesk & Control"), badge: s.pending_access_count ?? 0)
-                    tabBtn(2, l.t("模型自检", "Model Check"))
+                // Segmented 3 Tabs: 对话 / 桌面 / 模型 (outer R=12, padding 4 -> active R=8)
+                HStack(spacing: Space.s1) {
+                    tabBtn(0, l.t("对话", "Chat"))
+                    tabBtn(1, l.t("桌面", "Desktop"), hasAttentionDot: (s.pending_access_count ?? 0) > 0)
+                    tabBtn(2, l.t("模型", "Models"))
                 }
+                .padding(Space.s1)
+                .background(
+                    RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
+                        .fill(c.cardFill)
+                )
 
                 if store.deployingToRTX {
-                    Text(l.t("正在内嵌部署 RTX 服务并测试连通性…", "Deploying RTX service & checking connectivity…"))
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundColor(c.primaryBright)
+                    Text(l.t("正在部署 RTX 服务并测试连接…", "Deploying RTX service & checking connectivity…"))
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundColor(c.primary)
                         .padding(.horizontal, Space.s3).padding(.vertical, Space.s2)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).fill(c.primary.opacity(0.14)))
+                        .background(RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous).fill(c.primary.opacity(0.08)))
                 } else if let err = store.deployErrorMessage {
-                    Text(err)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(c.warning)
-                        .padding(.horizontal, Space.s3).padding(.vertical, Space.s2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).fill(c.warningBadgeFill.opacity(store.isDarkTheme ? 0.16 : 0.85)))
+                    HStack(alignment: .top, spacing: Space.s2) {
+                        Text(err)
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundColor(c.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button(action: { store.deployErrorMessage = nil }) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(c.muted)
+                                .frame(width: Space.s5, height: Space.s5)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, Space.s3).padding(.vertical, Space.s2)
+                    .background(RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous).fill(c.warning.opacity(0.08)))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous).strokeBorder(c.warning.opacity(0.36), lineWidth: 1))
                 } else if let toast = store.toastMessage {
                     HStack(alignment: .top, spacing: Space.s2) {
                         Text(toast)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundColor(c.primaryBright)
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundColor(c.ink)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Button(action: { store.toastMessage = nil }) {
                             Image(systemName: "xmark")
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundColor(c.muted)
-                                .frame(width: 18, height: 18)
-                        }.buttonStyle(.plain)
+                                .frame(width: Space.s5, height: Space.s5)
+                        }
+                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, Space.s3).padding(.vertical, Space.s2)
-                    .background(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).fill(c.primary.opacity(0.12)))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(c.primary.opacity(0.26), lineWidth: 0.8))
+                    .background(RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous).fill(c.cardFill))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous).strokeBorder(c.line, lineWidth: 1))
                 }
 
-                // Sticky Pinned 3-Column Drag-and-Drop Architecture Dock on Model Check tab (NEVER scrolls out of view!)
-                if useLiveBlur && store.activeTab == 2, s.model_org != nil {
+                // Experimental-only sticky 3-tier model orchestration dock
+                if useLiveBlur && store.activeTab == 2 && store.experimentalFeaturesEnabled, s.model_org != nil {
                     pinnedOrgDropDock(s, l)
                 }
 
-                // Main Scroll Area: Tab 0 defaults to BOTTOM (latest messages); Tabs 1 & 2 default to TOP
-                Group {
-                    if useLiveBlur {
-                        if store.activeTab == 0 {
-                            ScrollViewReader { proxy in
-                                chatScrollView(s, l)
-                                    .onAppear {
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                                            proxy.scrollTo("bottom-anchor", anchor: .bottom)
-                                        }
-                                    }
-                                    .onChange(of: store.isPageExpanded) { _, expanded in
-                                        if expanded {
+                // Main Scroll Area: Tab 0 defaults to BOTTOM; Tabs 1 & 2 default to TOP
+                if showcase && !useLiveBlur {
+                    drawerContent(s, l)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                } else {
+                    Group {
+                        if useLiveBlur {
+                            if store.activeTab == 0 {
+                                ScrollViewReader { proxy in
+                                    chatScrollView(s, l)
+                                        .onAppear {
                                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
                                                 proxy.scrollTo("bottom-anchor", anchor: .bottom)
                                             }
                                         }
-                                    }
-                                    .onChange(of: s.chat_history?.last?.id ?? "") { _, _ in
-                                        withAnimation(.easeOut(duration: 0.18)) {
-                                            proxy.scrollTo("bottom-anchor", anchor: .bottom)
+                                        .onChange(of: store.isPageExpanded) { _, expanded in
+                                            if expanded {
+                                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                                                    proxy.scrollTo("bottom-anchor", anchor: .bottom)
+                                                }
+                                            }
                                         }
-                                    }
-                                    .onChange(of: "\(s.primary_task?.id ?? "")-\(s.primary_task?.status ?? "")-\(s.primary_task?.reply_partial?.count ?? 0)") { _, _ in
-                                        withAnimation(.easeOut(duration: 0.16)) {
-                                            proxy.scrollTo("bottom-anchor", anchor: .bottom)
+                                        .onChange(of: s.chat_history?.last?.id ?? "") { _, _ in
+                                            withAnimation(.easeOut(duration: 0.2)) {
+                                                proxy.scrollTo("bottom-anchor", anchor: .bottom)
+                                            }
                                         }
-                                    }
+                                        .onChange(of: "\(s.primary_task?.id ?? "")-\(s.primary_task?.status ?? "")-\(s.primary_task?.reply_partial?.count ?? 0)") { _, _ in
+                                            withAnimation(.easeOut(duration: 0.2)) {
+                                                proxy.scrollTo("bottom-anchor", anchor: .bottom)
+                                            }
+                                        }
+                                }
+                            } else {
+                                ScrollView {
+                                    drawerContent(s, l)
+                                }
                             }
                         } else {
-                            ScrollView {
-                                drawerContent(s, l)
-                            }
+                            drawerContent(s, l)
                         }
-                    } else {
-                        drawerContent(s, l)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous))
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .clipShape(RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous))
 
-                if useLiveBlur && store.activeTab == 0 {
+                if (useLiveBlur || showcase) && store.activeTab == 0 {
                     composerBar(s, l)
                 }
             }
@@ -3109,7 +3440,7 @@ struct DetailDrawerView: View {
     func chatScrollView(_ s: SparkSummary, _ l: L10n) -> some View {
         let base = ScrollView {
             drawerContent(s, l)
-            Color.clear.frame(height: 1).id("bottom-anchor")
+            Color.clear.frame(height: Space.s1).id("bottom-anchor")
         }
         if #available(macOS 14.0, *) {
             base.defaultScrollAnchor(.bottom)
@@ -3121,7 +3452,6 @@ struct DetailDrawerView: View {
     @ViewBuilder
     func composerBar(_ s: SparkSummary, _ l: L10n) -> some View {
         let c = store.colors
-        let activeModel = s.inference?.selected_model ?? "Ollama"
         VStack(alignment: .leading, spacing: Space.s2) {
             if !store.pendingAttachments.isEmpty {
                 HStack(spacing: Space.s2) {
@@ -3130,9 +3460,9 @@ struct DetailDrawerView: View {
                             Image(nsImage: att.image)
                                 .resizable()
                                 .aspectRatio(contentMode: .fill)
-                                .frame(width: 54, height: 54)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(c.slotBorder, lineWidth: 1))
+                                .frame(width: 48, height: 48)
+                                .clipShape(RoundedRectangle(cornerRadius: Radius.button, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: Radius.button, style: .continuous).strokeBorder(c.line, lineWidth: 1))
                             Button(action: { store.removeAttachment(id: att.id) }) {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: 14))
@@ -3140,75 +3470,93 @@ struct DetailDrawerView: View {
                                     .background(Circle().fill(Color.black.opacity(0.65)))
                             }
                             .buttonStyle(.plain)
-                            .offset(x: 4, y: -4)
+                            .offset(x: Space.s1, y: -Space.s1)
                         }
                     }
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: Space.s1) {
                         Text(l.t("已附带 \(store.pendingAttachments.count) 张图片", "\(store.pendingAttachments.count) image(s) attached"))
-                            .font(.system(size: 12, weight: .semibold)).foregroundColor(c.primaryBright)
-                        Text(l.t("发送时自动启用支持看图的本地模型", "Auto-routes to vision-capable local model"))
-                            .font(.system(size: 11)).foregroundColor(c.muted)
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundColor(c.ink)
+                        Text(l.t("发送时自动使用支持看图的模型", "Uses a vision-capable model automatically"))
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundColor(c.muted)
                     }
                     Spacer()
                 }
             }
 
-            HStack(spacing: Space.s2) {
-                Button(action: { store.captureMacScreenshotAttachment() }) {
-                    Image(systemName: "camera.viewfinder")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(c.primary)
-                        .frame(width: 28, height: 28)
-                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(c.pillFill))
-                }
-                .buttonStyle(.plain)
-                .help(l.t("框选屏幕截图", "Capture screen area"))
-
-                Button(action: {
-                    if !store.pasteClipboardImage() {
-                        store.showToast(l.t("剪贴板中当前没有图片，可先截图或点右侧选图", "No image in clipboard"))
+            // Concentric input bar: R=12 (32 - 20), padding 4 -> Send button R=8 (12 - 4)
+            HStack(spacing: Space.s3) {
+                if useLiveBlur {
+                    Menu {
+                        Button(l.t("框选截屏", "Capture Screen Area")) {
+                            store.captureMacScreenshotAttachment()
+                        }
+                        Button(l.t("粘贴剪贴板图片 (⌘V)", "Paste Clipboard Image (⌘V)")) {
+                            if !store.pasteClipboardImage() {
+                                store.showToast(l.t("剪贴板里当前没有图片", "No image in clipboard"))
+                            }
+                        }
+                        Button(l.t("选择本地图片…", "Choose Image…")) {
+                            store.pickImageFromDisk()
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundColor(c.muted)
+                            .frame(width: Space.s6, height: Space.s6)
                     }
-                }) {
-                    Image(systemName: "doc.on.clipboard")
-                        .font(.system(size: 13.5, weight: .medium))
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help(l.t("添加图片（也支持 ⌘V 或拖放）", "Add image (⌘V or drag & drop also supported)"))
+
+                    TextField(
+                        l.t("问点什么，或让 RTX 做件事", "Ask something, or give RTX a task"),
+                        text: $store.promptText
+                    )
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13, weight: .regular))
                         .foregroundColor(c.ink)
-                        .frame(width: 28, height: 28)
-                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(c.pillFill))
+                        .onSubmit { store.submitPrompt() }
+
+                    ModelPickerMenu(store: store, compact: true)
+                } else {
+                    Image(systemName: "plus")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundColor(c.muted)
+                        .frame(width: Space.s6, height: Space.s6)
+
+                    Text(l.t("问点什么，或让 RTX 做件事", "Ask something, or give RTX a task"))
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundColor(c.disabled)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Text(l.t("自动", "Auto"))
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundColor(c.muted)
+                        .lineLimit(1)
+                        .padding(.horizontal, Space.s1)
+                        .frame(height: Space.s6)
                 }
-                .buttonStyle(.plain)
-                .help(l.t("粘贴剪贴板截图（支持 ⌘V）", "Paste clipboard image (⌘V)"))
-
-                Button(action: { store.pickImageFromDisk() }) {
-                    Image(systemName: "photo")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundColor(c.ink)
-                        .frame(width: 28, height: 28)
-                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(c.pillFill))
-                }
-                .buttonStyle(.plain)
-                .help(l.t("选择本地图片文件", "Pick local image"))
-
-                TextField(
-                    l.t("提问、贴图，或「发给 v4.1 / 启动双烤」…", "Ask, attach image, or say '@v4.1 / self-check'…"),
-                    text: $store.promptText
-                )
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13.5))
-                    .foregroundColor(c.ink)
-                    .onSubmit { store.submitPrompt() }
-
-                ModelPickerMenu(store: store, compact: true)
 
                 Button(action: { store.submitPrompt() }) {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 24))
-                        .foregroundColor(c.primary)
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(c.accentFg)
+                        .frame(width: Space.s8, height: Space.s8)
+                        .background(
+                            RoundedRectangle(cornerRadius: Radius.button, style: .continuous)
+                                .fill(c.primary)
+                        )
                 }
                 .buttonStyle(.plain)
-                .help(l.t("发送给 \(prettyModelName(activeModel))", "Send to \(prettyModelName(activeModel))"))
+                .help(l.t("发送", "Send"))
             }
-            .padding(.horizontal, Space.s2)
-            .padding(.vertical, 6)
+            .padding(.leading, Space.s3)
+            .padding(.trailing, Space.s1)
+            .padding(.vertical, Space.s1)
+            .frame(height: Space.s10)
             .background(
                 RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
                     .fill(c.composerFill)
@@ -3231,85 +3579,100 @@ struct DetailDrawerView: View {
                 ttftAndModelsSection(s, l)
             }
         }
-        .padding(.leading, Space.s1)
-        .padding(.trailing, useLiveBlur ? 14 : Space.s1) // Clear macOS overlay scrollbar thumb (zero bubble overlap)
-        .padding(.bottom, Space.s3)
+        .padding(.trailing, useLiveBlur ? Space.s3 : 0)
+        .padding(.bottom, (showcase && !useLiveBlur) ? 0 : Space.s3)
     }
 
-    func tabBtn(_ idx: Int, _ title: String, badge: Int = 0) -> some View {
+    func tabBtn(_ idx: Int, _ title: String, hasAttentionDot: Bool = false) -> some View {
         let c = store.colors
         let active = store.activeTab == idx
-        return Button(action: { store.activeTab = idx }) {
+        return Button(action: {
+            withAnimation(.easeOut(duration: 0.2)) {
+                store.activeTab = idx
+            }
+        }) {
             HStack(spacing: Space.s1) {
-                Text(title).font(.system(size: 12.5, weight: active ? .semibold : .medium))
-                if badge > 0 {
-                    Text("\(badge)")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(c.warningBadgeFg)
-                        .padding(.horizontal, 5).frame(height: 16)
-                        .background(Capsule().fill(c.warningBadgeFill))
+                Text(title)
+                    .font(.system(size: 13, weight: active ? .semibold : .regular))
+                if hasAttentionDot {
+                    Circle()
+                        .fill(c.warning)
+                        .frame(width: Space.s2, height: Space.s2)
                 }
             }
             .foregroundColor(active ? c.ink : c.muted)
-            .frame(maxWidth: .infinity).frame(height: 30)
+            .frame(maxWidth: .infinity)
+            .frame(height: Space.s7)
             .background(
-                RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
+                RoundedRectangle(cornerRadius: Radius.button, style: .continuous)
                     .fill(active ? c.tabActiveFill : c.tabInactiveFill)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
-                            .strokeBorder(active ? c.slotBorder : Color.clear, lineWidth: 0.9)
-                    )
             )
-            .shadow(color: (!store.isDarkTheme && active) ? Color.black.opacity(0.06) : .clear, radius: 3, x: 0, y: 1)
-        }.buttonStyle(.plain)
+            .shadow(color: (!store.isDarkTheme && active) ? Color.black.opacity(0.08) : .clear, radius: 4, x: 0, y: 1)
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
     func tasksSection(_ s: SparkSummary, _ l: L10n) -> some View {
         let c = store.colors
-        // 1. Active Stress Alert Banner
+        // 1. Slim Stress Test Banner (only when stress is active; reads stress_state.phase)
         if s.stress_state?.active == true {
-            HStack(spacing: Space.s2) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(l.t("受控工具运行中：\(s.stress_state?.target_name ?? "双烤压测")", "Active Tool: \(s.stress_state?.target_name ?? "Stress")"))
-                        .font(.system(size: 13.5, weight: .semibold)).foregroundColor(c.warning)
-                    Text(l.t("正在实时监测温度与功耗，可随时一键停止", "Monitoring temp & power live; stop anytime"))
-                        .font(.system(size: 12)).foregroundColor(c.muted)
+            let phase = s.stress_state?.phase ?? ""
+            let tempC = s.current?.temp_c
+            let tempAlert = (tempC ?? 0) >= 85.0
+            let phaseText: String = {
+                if phase == "starting" {
+                    return l.t("正在确认负载", "Verifying GPU load")
+                } else if phase == "verified" {
+                    return l.t("已确认 GPU 负载", "GPU load verified")
+                } else if let note = l.lang == .zh ? s.stress_state?.verify_note_zh : s.stress_state?.verify_note_en, !note.isEmpty {
+                    return note
                 }
-                Spacer()
-                pillAction(l.t("立即停止", "Stop Now"), accent: true) { store.stopStressOrTool() }
+                return l.t("运行中", "Running")
+            }()
+            let tempSuffix = tempC.map { String(format: " · %.0f°C", $0) } ?? ""
+            HStack(spacing: Space.s2) {
+                Circle()
+                    .fill(tempAlert ? c.error : c.primary)
+                    .frame(width: Space.s2, height: Space.s2)
+                Text(l.t("正在压测 · \(phaseText)\(tempSuffix)", "Stress test · \(phaseText)\(tempSuffix)"))
+                    .font(.system(size: 13, weight: .regular))
+                    .monospacedDigit()
+                    .foregroundColor(tempAlert ? c.error : c.ink)
+                    .lineLimit(1)
+                Spacer(minLength: Space.s2)
+                textAction(l.t("停止", "Stop"), color: tempAlert ? c.error : c.primary) {
+                    store.stopStressOrTool()
+                }
             }
-            .padding(Space.s3)
+            .padding(.horizontal, Space.s3)
+            .padding(.vertical, Space.s2)
             .background(
                 RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
-                    .fill(c.warningBadgeFill.opacity(store.isDarkTheme ? 0.14 : 0.72))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous).strokeBorder(c.warning.opacity(0.45), lineWidth: 1))
+                    .fill((tempAlert ? c.error : c.primary).opacity(0.08))
             )
         }
 
-        // 2. High-Readability Multi-Turn Conversation Feed (chronological, newest at bottom, retains up to 120 messages)
+        // 2. Conversation Feed (clean user blue bubbles + borderless assistant messages)
         let history = s.chat_history ?? []
         if !history.isEmpty {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                HStack {
-                    Text(l.t("内容跟进与本地模型对话", "Conversation & Content Feed"))
-                        .font(.system(size: 12.5, weight: .semibold)).foregroundColor(c.muted)
-                    Spacer()
-                    if let mem = s.memory {
-                        Text(l.t("\(mem.chat_turns ?? 0) 轮 · \(mem.alias_count ?? 0) 别名", "\(mem.chat_turns ?? 0) turns · \(mem.alias_count ?? 0) aliases"))
-                            .font(.system(size: 11.5)).foregroundColor(c.disabled)
+            VStack(alignment: .leading, spacing: Space.s3) {
+                if useLiveBlur {
+                    HStack {
+                        Spacer()
+                        Button(action: { store.clearChatMemory() }) {
+                            Text(l.t("清空对话", "Clear"))
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundColor(c.muted)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    Button(action: { store.clearChatMemory() }) {
-                        Text(l.t("清空", "Clear"))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(c.primaryBright)
-                    }.buttonStyle(.plain)
                 }
 
                 ForEach(history) { msg in
                     if msg.role == "user" {
                         HStack {
-                            Spacer(minLength: 36)
+                            Spacer(minLength: Space.s8)
                             VStack(alignment: .trailing, spacing: Space.s1) {
                                 if let atts = msg.attachments, !atts.isEmpty {
                                     HStack(spacing: Space.s1) {
@@ -3319,25 +3682,21 @@ struct DetailDrawerView: View {
                                                     .resizable()
                                                     .aspectRatio(contentMode: .fit)
                                                     .frame(maxWidth: 240, maxHeight: 160)
-                                                    .clipShape(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
-                                                    .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(c.slotBorder, lineWidth: 1))
+                                                    .clipShape(RoundedRectangle(cornerRadius: Radius.button, style: .continuous))
                                             } else {
-                                                HStack(spacing: 4) {
-                                                    ProgressView().scaleEffect(0.6)
-                                                    Text(l.t("图片加载中…", "Loading image…"))
-                                                        .font(.system(size: 11.5)).foregroundColor(c.muted)
-                                                }
-                                                .padding(Space.s2)
-                                                .background(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).fill(c.codeFill))
+                                                Text(l.t("图片加载中…", "Loading image…"))
+                                                    .font(.system(size: 11, weight: .regular))
+                                                    .foregroundColor(c.accentFg.opacity(0.85))
+                                                    .padding(Space.s2)
                                             }
                                         }
                                     }
                                 }
                                 if !msg.content.isEmpty {
                                     Text(msg.content)
-                                        .font(.system(size: store.chatFontSize))
+                                        .font(.system(size: store.chatFontSize, weight: .regular))
                                         .foregroundColor(c.userBubbleText)
-                                        .lineSpacing(5)
+                                        .lineSpacing(Space.s1)
                                         .fixedSize(horizontal: false, vertical: true)
                                         .textSelection(.enabled)
                                 }
@@ -3345,486 +3704,843 @@ struct DetailDrawerView: View {
                             .padding(.horizontal, Space.s3)
                             .padding(.vertical, Space.s2)
                             .background(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
                                     .fill(c.userBubbleFill)
-                                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(c.userBubbleBorder, lineWidth: 0.9))
                             )
                         }
                     } else {
-                        VStack(alignment: .leading, spacing: Space.s2) {
-                            HStack(spacing: Space.s2) {
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            HStack(spacing: Space.s1) {
                                 Text(msg.model_name.map { prettyModelName($0) } ?? "RTX Spark")
-                                    .font(.system(size: max(12.5, store.chatFontSize - 2), weight: .semibold))
-                                    .foregroundColor(c.primaryBright)
-                                if let ttft = msg.ttft_ms, let tps = msg.tokens_per_sec {
-                                    Text("· \(ttft) ms · \(String(format: "%.1f", tps)) tok/s")
-                                        .font(.system(size: max(12, store.chatFontSize - 2.5), design: .rounded))
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundColor(c.muted)
+                                if let ttft = msg.ttft_ms {
+                                    Text(l.t("· 首字 \(ttft) ms", "· TTFT \(ttft) ms"))
+                                        .font(.system(size: 11, weight: .regular, design: .rounded))
                                         .monospacedDigit()
-                                        .foregroundColor(c.disabled)
+                                        .foregroundColor(c.muted)
                                 }
                                 Spacer()
                             }
-                            if let rt = msg.route_trace, !rt.isEmpty {
-                                Text(rt)
-                                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                                    .foregroundColor(c.muted)
-                                    .padding(.horizontal, 7).padding(.vertical, 2)
-                                    .background(Capsule().fill(c.pillSubtleFill))
+                            if store.experimentalFeaturesEnabled, let rt = msg.route_trace, !rt.isEmpty {
+                                Text(cleanJargonText(rt))
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundColor(c.disabled)
                             }
                             Text(msg.content)
-                                .font(.system(size: store.chatFontSize))
+                                .font(.system(size: store.chatFontSize, weight: .regular))
                                 .foregroundColor(c.ink)
-                                .lineSpacing(5.5)
+                                .lineSpacing(Space.s1)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .textSelection(.enabled)
                         }
-                        .padding(.horizontal, Space.s3)
-                        .padding(.vertical, Space.s3)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(c.assistantBubbleFill)
-                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(c.assistantBubbleBorder, lineWidth: 0.9))
-                        )
                     }
                 }
             }
         } else if s.primary_task == nil {
-            VStack(alignment: .leading, spacing: Space.s2) {
+            VStack(alignment: .leading, spacing: Space.s3) {
                 Text(
                     store.needsRTXDeploy
-                        ? l.t("当前为只读监测；发出第一条指令时会自动弹出一次性内嵌部署并连通 RTX。", "Read-only monitor active; your first command will trigger one-time RTX deploy & connect.")
-                        : l.t("可以直接在下方输入问题、附带截图让 RTX 本地看图，或发送指令：\n• 「模型自检」：统一检查 Ollama 与 Qwen4 状态\n• 「跑通模型架构」：测试小模型检索路由 + 主力推理联调\n• 「打开图吧工具箱 / 启动无屏双烤」：受控运行本机压测", "Ask below, attach screenshots for local vision, or run commands like 'model self-check' or 'test architecture'.")
+                        ? l.t("现在只连了监控通道，没法直接在 RTX 上执行任务。部署执行通道后可以用。", "Monitor-only channel active. Deploy the RTX service to run tasks directly.")
+                        : l.t("在下方输入问题，点「＋」添加图片，或直接让 RTX 查文件、看磁盘、跑压测。", "Ask a question below, use '+' to add an image, or ask RTX to find files, check disk, or run a stress test.")
                 )
-                    .font(.system(size: store.chatFontSize - 1))
-                    .foregroundColor(c.body)
-                    .lineSpacing(4.5)
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundColor(c.muted)
+                    .lineSpacing(Space.s1)
                 if store.needsRTXDeploy {
-                    pillAction(
-                        store.deployingToRTX ? l.t("部署连通中…", "Deploying…") : l.t("现在就一键内嵌部署到 RTX", "Deploy & Connect RTX Now"),
-                        accent: true
+                    primaryAction(
+                        store.deployingToRTX ? l.t("部署中…", "Deploying…") : l.t("部署到 RTX", "Deploy to RTX")
                     ) {
                         store.onRequestRTXDeploy?(nil, nil)
                     }
                 }
             }
-            .padding(Space.s3)
+            .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(slotBg())
+            .background(cardBorderBg())
         }
 
-        // 3. Live In-Progress / Active Task & Streaming Reply Card
-        if let pt = s.primary_task {
+        // 3. Task Card (Title + Truthful Status + One-Line Result + Collapsible Details)
+        if !showcaseTasks.isEmpty {
+            ForEach(showcaseTasks) { pt in
+                taskCardView(pt, s, l)
+            }
+        } else if let pt = s.primary_task {
             let isChatOnlyDone = (pt.type == "llm_chat" || pt.type == "save_alias" || pt.type == "app_action" || pt.type == "model_self_check" || pt.type == "architecture_test" || pt.type == "model_pull")
                 && pt.status == "completed" && (pt.results ?? []).isEmpty
                 && !history.isEmpty && useLiveBlur
             if !isChatOnlyDone {
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    HStack(spacing: Space.s2) {
-                        Text(pt.status == "running" ? l.t("RTX 正在处理", "RTX Working") : l.t(pt.title_zh, pt.title_en))
-                            .font(.system(size: 13, weight: .semibold)).foregroundColor(c.primaryBright)
-                            .lineLimit(1)
-                        Spacer()
-                        Text("\(pt.step_index)/\(pt.step_total)")
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
-                            .monospacedDigit().foregroundColor(c.muted)
-                    }
-                    if pt.status == "running" {
-                        SparkThinkingPulse(label: l.t(pt.step_label_zh, pt.step_label_en), isDark: store.isDarkTheme, animate: useLiveBlur)
-                    } else {
-                        Text(l.t(pt.step_label_zh, pt.step_label_en))
-                            .font(.system(size: 13))
-                            .foregroundColor(pt.status == "blocked" ? c.warning : (pt.status == "failed" ? c.error : c.body))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    if let partial = pt.reply_partial, !partial.isEmpty {
-                        Text(partial)
-                            .font(.system(size: store.chatFontSize))
-                            .foregroundColor(c.ink)
-                            .lineSpacing(5.5)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 2)
-                    } else if let plan = pt.command_plan, pt.type != "llm_chat" {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(plan.intermediate_command)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundColor(c.primaryBright)
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if let out = plan.execution?.output, !out.isEmpty, pt.reply == nil {
-                                Text(out)
-                                    .font(.system(size: 12.5, design: .monospaced))
-                                    .foregroundColor(c.body)
-                                    .lineLimit(10)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.top, 2)
-                            }
-                        }
-                        .padding(.horizontal, Space.s2)
-                        .padding(.vertical, Space.s1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).fill(c.codeFill))
-                    }
-
-                    if pt.status == "blocked" && store.needsRTXDeploy {
-                        pillAction(
-                            store.deployingToRTX ? l.t("部署连通中…", "Deploying…") : l.t("一键内嵌部署到 RTX 并重跑", "Deploy to RTX & Run"),
-                            accent: true
-                        ) {
-                            store.onRequestRTXDeploy?(pt.command_plan?.natural_language ?? pt.title_zh, nil)
-                        }
-                    } else if pt.status == "running" || !(pt.results ?? []).isEmpty {
-                        HStack(spacing: Space.s2) {
-                            if !(pt.results ?? []).isEmpty {
-                                pillAction(l.t("只留相机原片", "Originals Only"), accent: false) { store.refineOriginals() }
-                            }
-                            if pt.status == "running" {
-                                pillAction(l.t("停止当前步骤", "Stop"), accent: false) { store.cancelActiveTask() }
-                            }
-                        }
-                    }
-                    if let art = pt.command_plan?.execution?.artifact_url, !art.isEmpty,
-                       let img = store.desktopScreenshotImage {
-                        Image(nsImage: img)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .clipShape(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(c.slotBorder, lineWidth: 1))
-                    }
-                }
-                .padding(Space.s3)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(pt.status == "running" ? c.primary.opacity(store.isDarkTheme ? 0.14 : 0.08) : c.slotFill)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(pt.status == "running" ? c.primary.opacity(0.42) : c.slotBorder, lineWidth: 0.9)
-                        )
-                )
+                taskCardView(pt, s, l)
             }
 
             ForEach(pt.results ?? []) { item in
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    HStack {
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    HStack(spacing: Space.s2) {
                         Text(item.filename)
-                            .font(.system(size: 13.5, weight: .semibold)).foregroundColor(c.ink).lineLimit(1)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(c.ink)
+                            .lineLimit(1)
                         Spacer()
                         Text(item.timecode)
-                            .font(.system(size: 11.5, design: .monospaced)).foregroundColor(c.primaryBright)
+                            .font(.system(size: 11, weight: .regular))
+                            .monospacedDigit()
+                            .foregroundColor(c.muted)
                     }
                     Text(l.t(item.match_reason_zh, item.match_reason_en))
-                        .font(.system(size: 12.5)).foregroundColor(c.muted).lineLimit(2)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundColor(c.muted)
+                        .lineLimit(2)
                     Text(item.path)
-                        .font(.system(size: 11, design: .monospaced)).foregroundColor(c.disabled).lineLimit(1).truncationMode(.middle)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundColor(c.disabled)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                     HStack(spacing: Space.s2) {
                         let isPreviewOpen = store.previewImages[item.id] != nil || store.previewTexts[item.id] != nil
                         let isPreviewLoading = store.loadingPreviewIDs.contains(item.id)
                         let isDownloading = store.downloadingIDs.contains(item.id)
-                        pillAction(
-                            isPreviewLoading ? l.t("加载中…", "Loading…") : (isPreviewOpen ? l.t("收起预览", "Hide") : l.t("预览", "Preview")),
-                            accent: false
+                        textAction(
+                            isPreviewLoading ? l.t("加载中…", "Loading…") : (isPreviewOpen ? l.t("收起", "Hide") : l.t("预览", "Preview"))
                         ) { store.previewMedia(item: item) }
-                        pillAction(
-                            isDownloading ? l.t("取回中…", "Fetching…") : l.t("取回原片", "Fetch"),
-                            accent: true
+                        primaryAction(
+                            isDownloading ? l.t("取回中…", "Fetching…") : l.t("取回原片", "Fetch")
                         ) { store.downloadMedia(item: item) }
                     }
-                    .padding(.top, 2)
 
                     if let previewImg = store.previewImages[item.id] {
                         Image(nsImage: previewImg)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
                             .frame(maxHeight: 200)
-                            .clipShape(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(c.slotBorder, lineWidth: 1))
-                            .padding(.top, Space.s1)
+                            .clipShape(RoundedRectangle(cornerRadius: Radius.button, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: Radius.button, style: .continuous).strokeBorder(c.line, lineWidth: 1))
                     } else if let previewText = store.previewTexts[item.id] {
                         Text(previewText)
-                            .font(.system(size: 12, design: .monospaced))
+                            .font(.system(size: 11, weight: .regular))
                             .foregroundColor(c.body)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(Space.s2)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).fill(c.codeFill))
-                            .padding(.top, Space.s1)
+                            .background(RoundedRectangle(cornerRadius: Radius.button, style: .continuous).fill(c.codeFill))
                     }
                 }
                 .padding(Space.s3)
-                .background(slotBg())
+                .background(cardBorderBg())
             }
         }
 
-        // 4. Collapsible Compact Live Process Strip
-        if useLiveBlur, let procs = s.external_processes, !procs.isEmpty {
+        // 4. Experimental-only Live Process Strip
+        if useLiveBlur && store.experimentalFeaturesEnabled, let procs = s.external_processes, !procs.isEmpty {
             VStack(alignment: .leading, spacing: Space.s2) {
-                Button(action: { store.showLiveProcesses.toggle() }) {
-                    HStack {
+                Button(action: {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        store.showLiveProcesses.toggle()
+                    }
+                }) {
+                    HStack(spacing: Space.s2) {
                         Image(systemName: store.showLiveProcesses ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10.5, weight: .semibold)).foregroundColor(c.muted)
-                        Text(l.t("RTX 实时监测进程（\(procs.count)）", "Live RTX Processes (\(procs.count))"))
-                            .font(.system(size: 12, weight: .semibold)).foregroundColor(c.muted)
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundColor(c.muted)
+                        Text(l.t("RTX 进程（\(procs.count)）", "RTX Processes (\(procs.count))"))
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundColor(c.muted)
                         Spacer()
                         Text(procs.prefix(3).map { $0.name }.joined(separator: " · "))
-                            .font(.system(size: 11, design: .monospaced)).foregroundColor(c.disabled).lineLimit(1)
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundColor(c.disabled)
+                            .lineLimit(1)
                     }
-                }.buttonStyle(.plain)
+                }
+                .buttonStyle(.plain)
 
                 if store.showLiveProcesses {
                     ForEach(procs) { proc in
-                        HStack {
+                        HStack(spacing: Space.s2) {
                             Text(proc.name)
-                                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                .font(.system(size: 13, weight: .regular))
                                 .foregroundColor(c.ink)
                             Text("PID \(String(proc.pid))")
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.system(size: 11, weight: .regular))
                                 .foregroundColor(c.disabled)
                             Spacer()
                             Text("\(String(proc.ram_mb)) MB")
-                                .font(.system(size: 11.5, design: .rounded))
+                                .font(.system(size: 11, weight: .regular, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundColor(c.primaryBright)
+                                .foregroundColor(c.muted)
                         }
                     }
                 }
             }
             .padding(.horizontal, Space.s3)
             .padding(.vertical, Space.s2)
-            .background(slotBg())
+            .background(cardBorderBg())
         }
+    }
+
+    @ViewBuilder
+    func taskCardView(_ pt: ManagedTask, _ s: SparkSummary, _ l: L10n) -> some View {
+        let c = store.colors
+        let capInfo: CapabilityItem? = {
+            guard let key = capabilityKey(for: pt.type) else { return nil }
+            return s.capabilities?[key]
+        }()
+        let capBlocked = (pt.status == "blocked") || (capInfo?.available == false && pt.status != "completed")
+        let statusInfo: (String, Color) = {
+            if capBlocked { return (l.t("做不到", "Unavailable"), c.warning) }
+            switch pt.status {
+            case "running": return (l.t("进行中", "Running"), c.primary)
+            case "completed": return (l.t("已完成", "Done"), c.success)
+            case "failed": return (l.t("失败", "Failed"), c.error)
+            case "cancelled": return (l.t("已停止", "Stopped"), c.disabled)
+            default: return (l.t("进行中", "Running"), c.primary)
+            }
+        }()
+        let resultLine: String = {
+            if capBlocked, let cap = capInfo, cap.available == false {
+                let reason = l.lang == .zh ? (cap.reason_zh ?? "") : (cap.reason_en ?? cap.reason_zh ?? "")
+                if !reason.isEmpty { return reason }
+            }
+            return l.t(pt.step_label_zh, pt.step_label_en)
+        }()
+        let detailsExpanded = store.expandedTaskDetailsIDs.contains(pt.id)
+        let hasDetails = (pt.command_plan != nil && pt.type != "llm_chat")
+
+        VStack(alignment: .leading, spacing: Space.s2) {
+            HStack(spacing: Space.s2) {
+                Text(l.t(pt.title_zh, pt.title_en))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(c.ink)
+                    .lineLimit(1)
+                Spacer(minLength: Space.s2)
+                HStack(spacing: Space.s1) {
+                    Circle()
+                        .fill(statusInfo.1)
+                        .frame(width: Space.s2, height: Space.s2)
+                    Text(statusInfo.0)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundColor(c.muted)
+                }
+            }
+
+            if pt.status == "running" {
+                SparkWorkingIndicator(label: resultLine, isDark: store.isDarkTheme)
+            } else {
+                Text(resultLine)
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundColor(capBlocked ? c.muted : (pt.status == "failed" ? c.error : c.body))
+                    .lineSpacing(Space.s1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let partial = pt.reply_partial, !partial.isEmpty {
+                Text(partial)
+                    .font(.system(size: store.chatFontSize, weight: .regular))
+                    .foregroundColor(c.ink)
+                    .lineSpacing(Space.s1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if pt.status == "blocked" && store.needsRTXDeploy {
+                primaryAction(
+                    store.deployingToRTX ? l.t("部署中…", "Deploying…") : l.t("部署到 RTX 并重跑", "Deploy & Run")
+                ) {
+                    store.onRequestRTXDeploy?(pt.command_plan?.natural_language ?? pt.title_zh, nil)
+                }
+            } else if pt.status == "running" || !(pt.results ?? []).isEmpty {
+                HStack(spacing: Space.s2) {
+                    if !(pt.results ?? []).isEmpty {
+                        textAction(l.t("只留原片", "Originals Only")) { store.refineOriginals() }
+                    }
+                    if pt.status == "running" {
+                        textAction(l.t("停止", "Stop")) { store.cancelActiveTask() }
+                    }
+                }
+            }
+
+            if let art = pt.command_plan?.execution?.artifact_url, !art.isEmpty,
+               let img = store.desktopScreenshotImage {
+                Image(nsImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.button, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.button, style: .continuous).strokeBorder(c.line, lineWidth: 1))
+            }
+
+            // Collapsible Details (monospaced command, channel, duration, output ONLY inside here)
+            if hasDetails, let plan = pt.command_plan {
+                Button(action: {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        if detailsExpanded {
+                            store.expandedTaskDetailsIDs.remove(pt.id)
+                        } else {
+                            store.expandedTaskDetailsIDs.insert(pt.id)
+                        }
+                    }
+                }) {
+                    Text(detailsExpanded ? l.t("收起详情 ⌄", "Hide Details ⌄") : l.t("详情 ›", "Details ›"))
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundColor(c.disabled)
+                }
+                .buttonStyle(.plain)
+
+                if detailsExpanded {
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        HStack(spacing: Space.s2) {
+                            if let ch = plan.channel, !ch.isEmpty {
+                                Text(l.t("通道：\(ch)", "Channel: \(ch)"))
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(c.muted)
+                            }
+                            if let ms = plan.execution?.duration_ms {
+                                Text("\(ms) ms")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(c.muted)
+                            }
+                            if let code = plan.execution?.exit_code {
+                                Text("exit \(code)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(code == 0 ? c.muted : c.error)
+                            }
+                            Spacer()
+                        }
+                        Text(plan.intermediate_command)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(c.body)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                        if let out = plan.execution?.output, !out.isEmpty {
+                            Text(out)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(c.muted)
+                                .lineLimit(10)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(Space.s2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: Radius.button, style: .continuous).fill(c.codeFill))
+                }
+            }
+        }
+        .padding(Space.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBorderBg())
+    }
+
+    private func fittedImageRect(imageSize: CGSize, containerSize: CGSize) -> CGRect {
+        guard imageSize.width > 0, imageSize.height > 0,
+              containerSize.width > 0, containerSize.height > 0 else {
+            return .zero
+        }
+        let scale = min(containerSize.width / imageSize.width, containerSize.height / imageSize.height)
+        let w = imageSize.width * scale
+        let h = imageSize.height * scale
+        let x = (containerSize.width - w) / 2.0
+        let y = (containerSize.height - h) / 2.0
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    private struct CheckRowItem: Identifiable {
+        let id: String
+        let status: String // pass | fail | unknown
+        let title: String
+        let detail: String?
+    }
+
+    private func buildDesktopChecklist(_ s: SparkSummary, _ l: L10n) -> [CheckRowItem] {
+        if store.useDemoMode || s.runtime_mode == "demo" {
+            return [
+                CheckRowItem(
+                    id: "demo",
+                    status: "unknown",
+                    title: l.t("演示模式（未连接真实 RTX 桌面）", "Demo mode (not connected to a live RTX desktop)"),
+                    detail: l.t("关闭演示模式并连接 Windows RTX 服务后可检查真实桌面。", "Disable demo mode and connect to the Windows RTX daemon to inspect the live desktop.")
+                )
+            ]
+        }
+        if !store.connected || s.node_state == "offline" {
+            return [
+                CheckRowItem(
+                    id: "service",
+                    status: "fail",
+                    title: l.t("RTX 服务离线", "RTX service offline"),
+                    detail: l.t(s.headline_zh, s.headline_en)
+                )
+            ]
+        }
+
+        var rows: [CheckRowItem] = [
+            CheckRowItem(id: "service", status: "pass", title: l.t("RTX 服务在线", "RTX service online"), detail: nil)
+        ]
+
+        let vd = s.virtual_desktop
+        let checks = vd?.checks ?? [:]
+        if !checks.isEmpty {
+            let orderedKeys = ["interactive_session", "input_desktop", "dpi", "display", "capture", "input_permission"]
+            let defaultTitlesZh: [String: String] = [
+                "interactive_session": "已进入用户会话",
+                "input_desktop": "可以访问当前桌面",
+                "dpi": "已使用物理像素坐标",
+                "display": "检测到显示器",
+                "capture": "可以获取桌面画面",
+                "input_permission": "点击权限在操作前检查",
+            ]
+            let defaultTitlesEn: [String: String] = [
+                "interactive_session": "Interactive user session",
+                "input_desktop": "Input desktop accessible",
+                "dpi": "Physical pixel coordinates",
+                "display": "Display detected",
+                "capture": "Desktop frame capture",
+                "input_permission": "Click permission checked before input",
+            ]
+            for key in orderedKeys {
+                guard let item = checks[key] else { continue }
+                let st = item.status ?? "unknown"
+                let msgZh = item.message_zh ?? ""
+                let msgEn = item.message_en ?? msgZh
+                let rawMsg = l.lang == .zh ? msgZh : msgEn
+                var title: String
+                var detail: String? = nil
+                if st == "pass" {
+                    if key == "display", let res = vd?.resolution, !res.isEmpty {
+                        title = l.t("检测到显示器 \(res)", "Display detected (\(res))")
+                    } else {
+                        title = !rawMsg.isEmpty ? rawMsg : l.t(defaultTitlesZh[key] ?? key, defaultTitlesEn[key] ?? key)
+                    }
+                } else if st == "fail" {
+                    title = l.t(defaultTitlesZh[key] ?? key, defaultTitlesEn[key] ?? key)
+                    detail = !rawMsg.isEmpty ? rawMsg : l.t("检查未通过", "Check failed")
+                } else {
+                    if key == "input_permission" {
+                        title = l.t("点击权限在操作前检查", "Click permission checked before input")
+                        detail = l.t("管理员窗口（例如图吧工具箱）无法点击", "Elevated admin windows cannot be clicked")
+                    } else {
+                        title = !rawMsg.isEmpty ? rawMsg : l.t(defaultTitlesZh[key] ?? key, defaultTitlesEn[key] ?? key)
+                    }
+                }
+                rows.append(CheckRowItem(id: key, status: st, title: title, detail: detail))
+            }
+            return rows
+        }
+
+        // Fallback when virtual_desktop.checks is empty (e.g., SSH mode or older daemon)
+        if let cap = s.capabilities?["virtual_desktop"], cap.available == false {
+            let reason = l.lang == .zh ? (cap.reason_zh ?? "") : (cap.reason_en ?? cap.reason_zh ?? "")
+            rows.append(
+                CheckRowItem(
+                    id: "cap_vdesk",
+                    status: "fail",
+                    title: l.t("当前模式无法访问桌面", "Desktop unavailable in current mode"),
+                    detail: reason.isEmpty ? nil : reason
+                )
+            )
+            return rows
+        }
+
+        if vd?.capture_ready == true {
+            let resNote = vd?.resolution.map { " \($0)" } ?? ""
+            rows.append(CheckRowItem(id: "display", status: "pass", title: l.t("检测到显示器\(resNote)", "Display detected\(resNote)"), detail: nil))
+            rows.append(CheckRowItem(id: "capture", status: "pass", title: l.t("可以获取桌面画面", "Desktop frame capture available"), detail: nil))
+        } else {
+            rows.append(
+                CheckRowItem(
+                    id: "capture",
+                    status: "unknown",
+                    title: l.t("尚未验证桌面画面", "Desktop capture not yet verified"),
+                    detail: store.vdeskStatusNote ?? vd?.message_zh ?? l.t("点击下方「检查桌面」验证当前会话和画面。", "Click Check Desktop below to verify session and capture.")
+                )
+            )
+        }
+        return rows
     }
 
     @ViewBuilder
     func accessAndVDeskSection(_ s: SparkSummary, _ l: L10n) -> some View {
         let c = store.colors
-        if let vd = s.virtual_desktop {
-            let isLocked = (vd.session_state == "locked" || vd.session_locked == true)
-            let statusText: String = {
-                if vd.remote_control_active { return l.t("ToDesk 远控中", "ToDesk Active") }
-                if store.liveDesktopStreaming { return l.t("内嵌实时操控中", "Embedded Live") }
-                if isLocked { return l.t("锁屏 / 无画面", "Locked / Blank") }
-                if vd.display_ready { return l.t("内嵌可操控", "Ready") }
-                return l.t("无显示器", "Headless")
-            }()
-            VStack(alignment: .leading, spacing: Space.s2) {
-                HStack {
-                    Text(l.t("内嵌交互式虚拟桌面 · 点击画面即可操控", "Embedded Interactive Virtual Desktop"))
-                        .font(.system(size: 14, weight: .semibold)).foregroundColor(c.ink)
-                    Spacer()
-                    Text(statusText)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(store.liveDesktopStreaming ? c.success : (vd.remote_control_active ? c.warning : c.primaryBright))
-                }
-                Text("\(vd.driver) · \(vd.resolution)" + (vd.arch.map { " · \($0)" } ?? ""))
-                    .font(.system(size: 12)).foregroundColor(c.muted)
+        let vd = s.virtual_desktop
+        let pendingAcc = s.pending_access ?? []
+        let activeAcc = s.active_access ?? []
+        let allAcc = pendingAcc + activeAcc
+        let checklist = buildDesktopChecklist(s, l)
+        let isStale = store.isDesktopFrameStale
+        let canClickFrame = store.connected && !store.useDemoMode && !isStale && (store.desktopFrameId?.isEmpty == false)
 
-                HStack(spacing: Space.s2) {
-                    pillAction(
-                        store.liveDesktopStreaming ? l.t("停止实时画面", "Stop Live") : l.t("开启内嵌实时画面", "Start Live"),
-                        accent: !store.liveDesktopStreaming
-                    ) {
-                        store.toggleLiveDesktopStreaming()
-                    }
-                    pillAction(store.capturingDesktop ? l.t("刷新中…", "Refreshing…") : l.t("刷新一帧", "Refresh"), accent: false) {
-                        store.fetchLiveDesktopFrame()
-                    }
-                    pillAction(l.t("唤醒屏幕", "Wake"), accent: false) {
-                        store.sendDesktopInput(["action": "wake"])
-                    }
-                }
-
-                if let img = store.desktopScreenshotImage {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        GeometryReader { geo in
-                            ZStack {
-                                Image(nsImage: img)
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fill)
-                                    .frame(width: geo.size.width, height: geo.size.height)
-                                    .clipped()
-                                if let pt = store.lastClickNormPoint {
-                                    Circle()
-                                        .stroke(c.primary, lineWidth: 2.5)
-                                        .background(Circle().fill(c.primary.opacity(0.28)))
-                                        .frame(width: 24, height: 24)
-                                        .position(x: pt.x * geo.size.width, y: pt.y * geo.size.height)
+        VStack(alignment: .leading, spacing: Space.s3) {
+            // 1. ToDesk Access Request Card (ONLY rendered when there is a pending or active request)
+            if !allAcc.isEmpty {
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    ForEach(allAcc) { req in
+                        if req.status == "pending" {
+                            // Request card: R=12, padding 8 -> inner button R=4 (12 - 8)
+                            HStack(spacing: Space.s2) {
+                                Text(l.t("\(req.requester) 请求通过 \(req.tool) 接入", "\(req.requester_en) requests \(req.tool) access"))
+                                    .font(.system(size: 13, weight: .regular))
+                                    .foregroundColor(c.ink)
+                                    .lineLimit(2)
+                                Spacer(minLength: Space.s2)
+                                textAction(l.t("拒绝", "Reject"), color: c.primary) {
+                                    store.decideAccess(id: req.id, action: "reject")
+                                }
+                                Button(action: {
+                                    store.decideAccess(id: req.id, action: "approve", ttl: 30)
+                                }) {
+                                    Text(l.t("放行 30 分钟", "Approve 30m"))
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundColor(c.accentFg)
+                                        .padding(.horizontal, Space.s3)
+                                        .frame(height: Space.s7)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: Radius.bar, style: .continuous)
+                                                .fill(c.primary)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.leading, Space.s3)
+                            .padding(.trailing, Space.s2)
+                            .padding(.vertical, Space.s2)
+                            .background(
+                                RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
+                                    .fill(c.warning.opacity(0.08))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
+                                            .strokeBorder(c.warning.opacity(0.36), lineWidth: 1)
+                                    )
+                            )
+                        } else {
+                            // Honest separated ToDesk status: approval / service / connection
+                            let svcApplied = req.service_applied ?? vd?.todesk_service_result?.applied
+                            let svcLabel: String = {
+                                if svcApplied == true { return l.t("服务运行中", "Service running") }
+                                if svcApplied == false { return l.t("服务未启动", "Service not started") }
+                                return l.t("服务状态未知", "Service unknown")
+                            }()
+                            let connLabel: String = (vd?.remote_control_active == true)
+                                ? l.t("已连接", "Connected")
+                                : l.t("连接状态未知", "Connection unknown")
+                            HStack(spacing: Space.s2) {
+                                VStack(alignment: .leading, spacing: Space.s1) {
+                                    Text(l.t("\(req.requester) · \(req.tool) 请求已批准", "\(req.requester_en) · \(req.tool) approved"))
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundColor(c.ink)
+                                    Text("\(svcLabel) · \(connLabel)")
+                                        .font(.system(size: 11, weight: .regular))
+                                        .foregroundColor(c.muted)
+                                }
+                                Spacer(minLength: Space.s2)
+                                textAction(l.t("收回", "Revoke"), color: c.primary) {
+                                    store.decideAccess(id: req.id, action: "revoke")
                                 }
                             }
-                            .contentShape(Rectangle())
-                            .gesture(
-                                DragGesture(minimumDistance: 0)
-                                    .onEnded { val in
-                                        let nx = max(0.0, min(1.0, val.location.x / max(1, geo.size.width)))
-                                        let ny = max(0.0, min(1.0, val.location.y / max(1, geo.size.height)))
-                                        store.sendDesktopInput(["action": store.vdeskClickMode, "x": Double(nx), "y": Double(ny)])
-                                    }
+                            .padding(.leading, Space.s3)
+                            .padding(.trailing, Space.s2)
+                            .padding(.vertical, Space.s2)
+                            .background(
+                                RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
+                                    .fill(c.cardFill)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
+                                            .strokeBorder(c.line, lineWidth: 1)
+                                    )
                             )
                         }
-                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(c.primary.opacity(0.45), lineWidth: 1))
+                    }
+                }
+            }
 
-                        HStack(spacing: Space.s1) {
-                            ForEach([("click", l.t("单击", "Click")), ("double_click", l.t("双击", "2x")), ("right_click", l.t("右键", "Right"))], id: \.0) { modeId, label in
-                                Button(action: { store.vdeskClickMode = modeId }) {
-                                    Text(label)
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(store.vdeskClickMode == modeId ? c.accentFg : c.ink)
-                                        .padding(.horizontal, 8).frame(height: 22)
-                                        .background(Capsule().fill(store.vdeskClickMode == modeId ? c.primary : c.pillFill))
-                                }.buttonStyle(.plain)
-                            }
-                            Button(action: { store.sendDesktopInput(["action": "scroll", "delta": 240]) }) {
-                                Text("↑滚")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundColor(c.ink)
-                                    .padding(.horizontal, 6).frame(height: 22)
-                                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(c.pillFill))
-                            }.buttonStyle(.plain)
-                            Button(action: { store.sendDesktopInput(["action": "scroll", "delta": -240]) }) {
-                                Text("↓滚")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundColor(c.ink)
-                                    .padding(.horizontal, 6).frame(height: 22)
-                                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(c.pillFill))
-                            }.buttonStyle(.plain)
-                            Spacer()
-                            ForEach([("win", "Win"), ("esc", "Esc"), ("enter", "↵"), ("alt_tab", "Tab"), ("win_d", l.t("桌面", "Desk"))], id: \.0) { keyId, label in
-                                Button(action: { store.sendDesktopInput(["action": "key", "key": keyId]) }) {
-                                    Text(label)
-                                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                        .foregroundColor(c.ink)
-                                        .padding(.horizontal, 6).frame(height: 22)
-                                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(c.pillFill))
-                                }.buttonStyle(.plain)
+            // 2. Desktop Readiness Checklist (✓ / ✗ / ○)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(checklist.enumerated()), id: \.element.id) { idx, item in
+                    HStack(alignment: .top, spacing: Space.s3) {
+                        Text(item.status == "pass" ? "✓" : (item.status == "fail" ? "✗" : "○"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(item.status == "pass" ? c.success : (item.status == "fail" ? c.error : c.disabled))
+                            .frame(width: Space.s3, alignment: .center)
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            Text(item.title)
+                                .font(.system(size: 13, weight: .regular))
+                                .foregroundColor(c.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let detail = item.detail, !detail.isEmpty {
+                                Text(detail)
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundColor(c.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, Space.s2)
+                    if idx < checklist.count - 1 {
+                        Rectangle()
+                            .fill(c.line)
+                            .frame(height: 1)
+                    }
+                }
+            }
 
-                        HStack(spacing: Space.s2) {
-                            TextField(l.t("向 RTX 当前焦点窗口输入文字并回车…", "Type text to RTX desktop + Enter…"), text: $store.vdeskTypeText)
-                                .textFieldStyle(.plain)
-                                .font(.system(size: 12.5))
-                                .foregroundColor(c.ink)
-                                .padding(.horizontal, Space.s2).frame(height: 28)
-                                .background(
-                                    RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
-                                        .fill(c.composerFill)
-                                        .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(c.composerBorder, lineWidth: 0.9))
-                                )
-                                .onSubmit {
-                                    let txt = store.vdeskTypeText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    guard !txt.isEmpty else { return }
-                                    store.vdeskTypeText = ""
-                                    store.sendDesktopInput(["action": "type", "text": txt, "press_enter": true])
+            // 3. Screenshot Stage (.fit + exact fitted-rect click coordinates + 10s stale dimming) + 3-Button Footer
+            VStack(alignment: .leading, spacing: Space.s3) {
+                if let img = store.desktopScreenshotImage {
+                    GeometryReader { geo in
+                        let rect = fittedImageRect(imageSize: img.size, containerSize: geo.size)
+                        ZStack {
+                            RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
+                                .fill(c.cardFill)
+                            Image(nsImage: img)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .saturation(isStale ? 0.1 : 1.0)
+                                .opacity(isStale ? 0.45 : 1.0)
+
+                            if let pt = store.lastClickNormPoint, rect.width > 0, rect.height > 0 {
+                                Circle()
+                                    .stroke(c.primary, lineWidth: 2)
+                                    .background(Circle().fill(c.primary.opacity(0.24)))
+                                    .frame(width: Space.s6, height: Space.s6)
+                                    .position(
+                                        x: rect.minX + pt.x * rect.width,
+                                        y: rect.minY + pt.y * rect.height
+                                    )
+                            }
+
+                            if isStale {
+                                Text(l.t("画面已过期，点刷新", "Frame expired — click Refresh"))
+                                    .font(.system(size: 13, weight: .regular))
+                                    .foregroundColor(c.ink)
+                                    .padding(.horizontal, Space.s3)
+                                    .padding(.vertical, Space.s2)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: Radius.button, style: .continuous)
+                                            .fill(store.isDarkTheme ? Color.black.opacity(0.72) : Color.white.opacity(0.88))
+                                    )
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onEnded { val in
+                                    guard canClickFrame else {
+                                        if isStale {
+                                            store.showToast(l.t("画面已过期，请先点刷新", "Frame expired — click Refresh"))
+                                        } else if store.desktopFrameId == nil {
+                                            store.showToast(l.t("当前画面缺少帧编号，仅支持查看", "Frame has no ID; view-only"))
+                                        }
+                                        return
+                                    }
+                                    guard rect.width > 0, rect.height > 0, rect.contains(val.location) else {
+                                        return
+                                    }
+                                    let nx = max(0.0, min(1.0, (val.location.x - rect.minX) / rect.width))
+                                    let ny = max(0.0, min(1.0, (val.location.y - rect.minY) / rect.height))
+                                    let action = store.experimentalFeaturesEnabled ? store.vdeskClickMode : "click"
+                                    store.sendDesktopInput(["action": action, "x": Double(nx), "y": Double(ny)])
                                 }
-                            pillAction(l.t("输入", "Send"), accent: true) {
+                        )
+                    }
+                    .frame(height: 168)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
+                            .strokeBorder(c.line, lineWidth: 1)
+                    )
+                } else {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        Text(
+                            store.vdeskStatusNote
+                                ?? (store.connected
+                                    ? l.t("尚未获取桌面画面，点击下方「检查桌面」或「刷新画面」。", "No desktop frame yet. Click Check Desktop or Refresh below.")
+                                    : l.t("当前未连接到 RTX 服务。", "Not connected to RTX daemon."))
+                        )
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundColor(c.muted)
+                            .lineSpacing(Space.s1)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(Space.s4)
+                    .frame(maxWidth: .infinity, minHeight: 120, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
+                            .fill(c.cardFill)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
+                                    .strokeBorder(c.line, lineWidth: 1)
+                            )
+                    )
+                }
+
+                // Bottom action bar: Timestamp/hint + [打开 ToDesk] [刷新画面] [检查桌面] (only 1 primary blue button)
+                HStack(spacing: Space.s2) {
+                    let footText: String = {
+                        if store.desktopScreenshotImage != nil {
+                            if isStale {
+                                return l.t("画面已过期，点刷新", "Frame expired — click Refresh")
+                            }
+                            if let ts = store.desktopFrameCapturedLabel {
+                                return l.t("画面获取于 \(ts) · 点画面发送单击", "Captured at \(ts) · click frame to click")
+                            }
+                            return l.t("点画面发送单击", "Click frame to send click")
+                        }
+                        return l.t("尚未获取画面", "No frame yet")
+                    }()
+                    Text(footText)
+                        .font(.system(size: 11, weight: .regular))
+                        .monospacedDigit()
+                        .foregroundColor(c.muted)
+                        .lineLimit(1)
+                    Spacer(minLength: Space.s2)
+                    textAction(l.t("打开 ToDesk", "ToDesk")) {
+                        store.openToDeskApp()
+                    }
+                    textAction(store.capturingDesktop ? l.t("刷新中…", "Refreshing…") : l.t("刷新画面", "Refresh")) {
+                        store.fetchLiveDesktopFrame()
+                    }
+                    primaryAction(store.checkingDesktop ? l.t("检查中…", "Checking…") : l.t("检查桌面", "Check Desktop")) {
+                        store.prepareVirtualDesktop()
+                    }
+                }
+            }
+
+            // 4. Experimental Desktop Controls & Local Tools (HIDDEN by default; code preserved!)
+            if store.experimentalFeaturesEnabled {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    Rectangle().fill(c.line).frame(height: 1)
+                    Text(l.t("实验功能 · 高级桌面控制", "Experimental · Advanced Desktop"))
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundColor(c.muted)
+
+                    HStack(spacing: Space.s2) {
+                        textAction(store.liveDesktopStreaming ? l.t("停止实时画面", "Stop Live") : l.t("开启实时画面", "Start Live")) {
+                            store.toggleLiveDesktopStreaming()
+                        }
+                        textAction(l.t("唤醒屏幕", "Wake")) {
+                            store.sendDesktopInput(["action": "wake"])
+                        }
+                        textAction(l.t("打开 RDP", "Open RDP")) {
+                            store.openRDPConnection()
+                        }
+                    }
+
+                    HStack(spacing: Space.s1) {
+                        ForEach([("click", l.t("单击", "Click")), ("double_click", l.t("双击", "2x")), ("right_click", l.t("右键", "Right"))], id: \.0) { modeId, label in
+                            Button(action: { store.vdeskClickMode = modeId }) {
+                                Text(label)
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundColor(store.vdeskClickMode == modeId ? c.accentFg : c.ink)
+                                    .padding(.horizontal, Space.s2)
+                                    .frame(height: Space.s6)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: Radius.button, style: .continuous)
+                                            .fill(store.vdeskClickMode == modeId ? c.primary : c.cardFill)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Button(action: { store.sendDesktopInput(["action": "scroll", "delta": 240]) }) {
+                            Text(l.t("↑滚", "Up"))
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundColor(c.ink)
+                                .padding(.horizontal, Space.s2)
+                                .frame(height: Space.s6)
+                                .background(RoundedRectangle(cornerRadius: Radius.button, style: .continuous).fill(c.cardFill))
+                        }
+                        .buttonStyle(.plain)
+                        Button(action: { store.sendDesktopInput(["action": "scroll", "delta": -240]) }) {
+                            Text(l.t("↓滚", "Down"))
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundColor(c.ink)
+                                .padding(.horizontal, Space.s2)
+                                .frame(height: Space.s6)
+                                .background(RoundedRectangle(cornerRadius: Radius.button, style: .continuous).fill(c.cardFill))
+                        }
+                        .buttonStyle(.plain)
+                        Spacer()
+                        ForEach([("win", "Win"), ("esc", "Esc"), ("enter", "↵"), ("alt_tab", "Tab"), ("win_d", l.t("桌面", "Desk"))], id: \.0) { keyId, label in
+                            Button(action: { store.sendDesktopInput(["action": "key", "key": keyId]) }) {
+                                Text(label)
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundColor(c.ink)
+                                    .padding(.horizontal, Space.s2)
+                                    .frame(height: Space.s6)
+                                    .background(RoundedRectangle(cornerRadius: Radius.button, style: .continuous).fill(c.cardFill))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    HStack(spacing: Space.s2) {
+                        TextField(l.t("向 RTX 输入文字并回车…", "Type text to RTX + Enter…"), text: $store.vdeskTypeText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundColor(c.ink)
+                            .padding(.horizontal, Space.s2)
+                            .frame(height: Space.s8)
+                            .background(
+                                RoundedRectangle(cornerRadius: Radius.button, style: .continuous)
+                                    .fill(c.composerFill)
+                                    .overlay(RoundedRectangle(cornerRadius: Radius.button, style: .continuous).strokeBorder(c.composerBorder, lineWidth: 1))
+                            )
+                            .onSubmit {
                                 let txt = store.vdeskTypeText.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !txt.isEmpty else { return }
                                 store.vdeskTypeText = ""
                                 store.sendDesktopInput(["action": "type", "text": txt, "press_enter": true])
                             }
+                        textAction(l.t("输入", "Send")) {
+                            let txt = store.vdeskTypeText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !txt.isEmpty else { return }
+                            store.vdeskTypeText = ""
+                            store.sendDesktopInput(["action": "type", "text": txt, "press_enter": true])
                         }
                     }
-                } else {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Text(
-                            store.vdeskStatusNote
-                            ?? l.t(
-                                "本页已内置画面显示与点击/滚轮/键盘操控；当前未显示画面是因为 Windows 处于无显示器或锁屏会话，系统暂停了桌面渲染。点下方「唤起远程桌面 (RDP)」或「打开 ToDesk」解锁后，点「开启内嵌实时画面」即可在本窗口内直接操控。",
-                                "Embedded click/scroll/type control is built into this tab. Windows currently has no active unlocked display session; unlock once via RDP or ToDesk, then click Start Live."
-                            )
-                        )
-                            .font(.system(size: 12.5))
-                            .foregroundColor(c.body)
-                            .lineSpacing(4)
-                            .fixedSize(horizontal: false, vertical: true)
 
-                        HStack(spacing: Space.s2) {
-                            pillAction(l.t("唤起远程桌面 (RDP)", "Open RDP"), accent: true) {
-                                store.openRDPConnection()
+                    if !store.localTools.isEmpty {
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            HStack {
+                                Text(l.t("本机工具与压测", "Local Tools & Stress"))
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(c.ink)
+                                Spacer()
+                                if s.stress_state?.active == true {
+                                    textAction(l.t("停止压测", "Stop Stress"), color: c.error) { store.stopStressOrTool() }
+                                }
                             }
-                            pillAction(l.t("打开本机 ToDesk", "Open ToDesk"), accent: false) {
-                                store.openToDeskApp()
+                            ForEach(store.localTools) { tool in
+                                HStack(spacing: Space.s2) {
+                                    VStack(alignment: .leading, spacing: Space.s1) {
+                                        Text(tool.name)
+                                            .font(.system(size: 13, weight: .regular))
+                                            .foregroundColor(c.ink)
+                                        Text(tool.path)
+                                            .font(.system(size: 11, weight: .regular))
+                                            .foregroundColor(c.disabled)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                    Spacer()
+                                    textAction(l.t("启动", "Launch")) {
+                                        store.launchLocalTool(tool.id)
+                                    }
+                                }
                             }
                         }
-                        Text(l.t("永久无屏免解锁方案（Windows 11 ARM64）：插一枚 HDMI/DP 显卡欺骗器，或在 RTX 上安装 VirtualDisplayDriver-ARM64 驱动。", "Permanent headless tip (Win11 ARM64): attach an HDMI/DP dummy plug or install VirtualDisplayDriver-ARM64."))
-                            .font(.system(size: 11)).foregroundColor(c.disabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(Space.s3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
-                            .fill(c.subCardFill)
-                            .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(c.subCardBorder, lineWidth: 0.8))
-                    )
-                }
-            }
-            .padding(Space.s3)
-            .background(slotBg())
-        }
-
-        if !store.localTools.isEmpty {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                HStack {
-                    Text(l.t("受控本机工具与双烤测试", "Controlled Local Tools & Stress"))
-                        .font(.system(size: 13.5, weight: .semibold)).foregroundColor(c.ink)
-                    Spacer()
-                    if s.stress_state?.active == true {
-                        pillAction(l.t("停止双烤/工具", "Stop All"), accent: true) { store.stopStressOrTool() }
-                    }
-                }
-                ForEach(store.localTools) { tool in
-                    HStack(spacing: Space.s2) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(tool.name)
-                                .font(.system(size: 13, weight: .medium)).foregroundColor(c.ink)
-                            Text(tool.path)
-                                .font(.system(size: 10.5, design: .monospaced)).foregroundColor(c.disabled).lineLimit(1).truncationMode(.middle)
-                        }
-                        Spacer()
-                        pillAction(l.t("启动", "Launch"), accent: tool.id == "tuba") {
-                            store.launchLocalTool(tool.id)
-                        }
+                        .padding(Space.s3)
+                        .background(cardBorderBg())
                     }
                 }
             }
-            .padding(Space.s3)
-            .background(slotBg())
         }
-
-        let allAcc = (s.pending_access ?? []) + (s.active_access ?? [])
-        if allAcc.isEmpty {
-            Text(l.t("当前没有待放行的 ToDesk 接入请求。", "No pending ToDesk access requests."))
-                .font(.system(size: 12.5)).foregroundColor(c.muted)
-                .padding(Space.s3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(slotBg())
-        } else {
-            ForEach(allAcc) { req in
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    HStack {
-                        Text("\(req.tool) · \(l.t(req.requester, req.requester_en))")
-                            .font(.system(size: 13.5, weight: .semibold)).foregroundColor(c.ink)
-                        Spacer()
-                        Text(req.status)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(req.status == "pending" ? c.warning : c.primaryBright)
-                    }
-                    Text(l.t(req.reason_zh, req.reason_en))
-                        .font(.system(size: 12.5)).foregroundColor(c.muted)
-                    HStack(spacing: Space.s2) {
-                        if req.status == "pending" {
-                            pillAction(l.t("放行 30 分钟", "Approve 30m"), accent: true) { store.decideAccess(id: req.id, action: "approve", ttl: 30) }
-                            pillAction(l.t("拒绝", "Reject"), accent: false) { store.decideAccess(id: req.id, action: "reject") }
-                        } else {
-                            pillAction(l.t("立即收回放行", "Revoke Now"), accent: false) { store.decideAccess(id: req.id, action: "revoke") }
-                        }
-                    }
-                }
-                .padding(Space.s3)
-                .background(slotBg())
+        .onAppear {
+            if useLiveBlur {
+                store.syncDesktopAutoRefresh()
+            }
+        }
+        .onDisappear {
+            if useLiveBlur {
+                store.stopDesktopTabAutoRefresh()
             }
         }
     }
@@ -3847,62 +4563,43 @@ struct DetailDrawerView: View {
             return prettyModelName(m)
         }()
 
-        let cell = VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
-                Circle().fill(dotColor).frame(width: 6, height: 6)
+        let cell = VStack(alignment: .leading, spacing: Space.s1) {
+            HStack(spacing: Space.s1) {
+                Circle().fill(dotColor).frame(width: Space.s2, height: Space.s2)
                 Text(shortTitle)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .regular))
                     .foregroundColor(isTargeted ? c.primary : c.muted)
                     .lineLimit(1)
-                Spacer(minLength: 2)
+                Spacer(minLength: Space.s1)
                 if isCloud {
-                    Text("0G")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded)).monospacedDigit()
-                        .foregroundColor(c.primaryBright)
+                    Text(l.t("云端", "Cloud"))
+                        .font(.system(size: 11, weight: .regular, design: .rounded))
+                        .foregroundColor(c.primary)
                 } else if let sz = role?.size_gb {
-                    Text(String(format: "%.1fG", sz))
-                        .font(.system(size: 10, design: .rounded)).monospacedDigit().foregroundColor(c.disabled)
+                    Text(String(format: "%.1f GB", sz))
+                        .font(.system(size: 11, weight: .regular, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(c.disabled)
                 }
             }
 
             Text(shortModelName)
-                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                .foregroundColor(role?.model == nil ? c.disabled : (isCloud ? c.primaryBright : c.ink))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(role?.model == nil ? c.disabled : c.ink)
                 .lineLimit(1)
 
-            HStack(spacing: 4) {
-                if isTargeted {
-                    Text(l.t("松手放入", "Drop"))
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundColor(c.accentFg)
-                        .padding(.horizontal, 6).frame(height: 16)
-                        .background(Capsule().fill(c.primary))
-                } else if visionWarn {
-                    Text(l.t("非视觉", "No Vis"))
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundColor(c.warningBadgeFg)
-                        .padding(.horizontal, 5).frame(height: 16)
-                        .background(Capsule().fill(c.warningBadgeFill))
-                } else if isCloud {
-                    Text(l.t("云端", "Cloud"))
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundColor(c.primaryBright)
-                        .padding(.horizontal, 5).frame(height: 16)
-                        .background(Capsule().fill(c.primary.opacity(0.14)))
-                } else if role?.pinned == true {
-                    Text(l.t("固定", "Pin"))
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundColor(c.primaryBright)
-                        .padding(.horizontal, 5).frame(height: 16)
-                        .background(Capsule().fill(c.primary.opacity(0.14)))
-                } else {
-                    Text(l.t("自动", "Auto"))
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundColor(c.disabled)
-                        .padding(.horizontal, 5).frame(height: 16)
-                        .background(Capsule().fill(c.pillFill))
-                }
-                Spacer(minLength: 2)
+            HStack(spacing: Space.s1) {
+                let tagText: String = {
+                    if isTargeted { return l.t("松手放入", "Drop") }
+                    if visionWarn { return l.t("不支持看图", "No Vision") }
+                    if isCloud { return l.t("云端", "Cloud") }
+                    if role?.pinned == true { return l.t("固定", "Pinned") }
+                    return l.t("自动", "Auto")
+                }()
+                Text(tagText)
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundColor(visionWarn ? c.warning : (isTargeted ? c.primary : c.muted))
+                Spacer(minLength: Space.s1)
                 Menu {
                     Button(l.t("恢复自动", "Auto")) {
                         store.assignModelRole(role: roleKey, model: "auto")
@@ -3910,34 +4607,32 @@ struct DetailDrawerView: View {
                     if !runnableModels.isEmpty {
                         Divider()
                         ForEach(runnableModels) { m in
-                            let vis = (m.supports_vision == true) ? l.t(" · 看图", " · Vis") : ""
-                            let sz = (m.backend == "cloud_api") ? l.t(" · 云端0G", " · 0G") : (m.size_gb.map { String(format: " (%.1fG)", $0) } ?? "")
+                            let vis = (m.supports_vision == true) ? l.t(" · 能看图", " · Vision") : ""
+                            let sz = (m.backend == "cloud_api") ? l.t(" · 云端", " · Cloud") : (m.size_gb.map { String(format: " (%.1f GB)", $0) } ?? "")
                             Button("\(prettyModelName(m.name))\(sz)\(vis)") {
                                 store.assignModelRole(role: roleKey, model: m.name)
                             }
                         }
                     }
                 } label: {
-                    Text(l.t("换", "Pick"))
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundColor(c.muted)
-                        .padding(.horizontal, 5).frame(height: 16)
-                        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(c.pillFill))
+                    Text(l.t("更换", "Pick"))
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundColor(c.primary)
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
             }
         }
-        .padding(.vertical, 6).padding(.horizontal, 7)
+        .padding(Space.s2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
-                .fill(isTargeted ? c.primary.opacity(store.isDarkTheme ? 0.24 : 0.14) : (isCloud ? c.primary.opacity(store.isDarkTheme ? 0.10 : 0.06) : c.subCardFill))
+            RoundedRectangle(cornerRadius: Radius.button, style: .continuous)
+                .fill(isTargeted ? c.primary.opacity(0.12) : c.subCardFill)
                 .overlay(
-                    RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
+                    RoundedRectangle(cornerRadius: Radius.button, style: .continuous)
                         .strokeBorder(
-                            isTargeted ? c.primary : (visionWarn ? c.warning : (isCloud ? c.primary.opacity(0.45) : c.subCardBorder)),
-                            style: StrokeStyle(lineWidth: isTargeted ? 1.8 : 0.9, dash: isTargeted ? [4, 3] : [])
+                            isTargeted ? c.primary : (visionWarn ? c.warning : c.line),
+                            style: StrokeStyle(lineWidth: isTargeted ? 2 : 1, dash: isTargeted ? [4, 4] : [])
                         )
                 )
         )
@@ -3986,492 +4681,625 @@ struct DetailDrawerView: View {
         if let org = s.model_org {
             let isCloudHybrid = org.vram_strategy == "cloud_hybrid"
             let isAllRes = org.vram_strategy == "all_resident"
-            VStack(alignment: .leading, spacing: 6) {
-                // Row 1: Crisp Title + Local VRAM Pill + Test & Auto Actions
-                HStack(spacing: Space.s1) {
-                    Text(l.t("架构编排", "Org Dock"))
-                        .font(.system(size: 12.5, weight: .semibold)).foregroundColor(c.ink)
+            VStack(alignment: .leading, spacing: Space.s2) {
+                HStack(spacing: Space.s2) {
+                    Text(l.t("三层模型编排", "3-Tier Model Routing"))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(c.ink)
                     if let vb = org.vram_budget {
                         let shownUsed: Double = isCloudHybrid
                             ? ((vb.router_gb ?? 0) + 0.4 + (vb.vision_gb ?? 0))
                             : (isAllRes ? (vb.all_three_gb ?? 0) : (vb.combined_gb ?? 0))
                         let coOk = isCloudHybrid || (org.co_resident_ok == true)
-                        Text(String(format: "%.1f/%.0fG", shownUsed, vb.total_gb ?? 48))
-                            .font(.system(size: 10.5, weight: .semibold, design: .rounded)).monospacedDigit()
-                            .foregroundColor(coOk ? c.success : c.warning)
-                            .padding(.horizontal, 6).frame(height: 18)
-                            .background(Capsule().fill((coOk ? c.success : c.warning).opacity(0.14)))
+                        Text(String(format: "%.1f / %.0f GB", shownUsed, vb.total_gb ?? 48))
+                            .font(.system(size: 11, weight: .regular, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(coOk ? c.muted : c.warning)
                     }
                     Spacer()
-                    Button(action: { store.runArchitecturePipelineTest() }) {
-                        Text(store.testingArchitecture ? l.t("联调中…", "Testing…") : l.t("全链路联调", "Test"))
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(c.accentFg)
-                            .padding(.horizontal, 8).frame(height: 20)
-                            .background(Capsule().fill(c.primary))
-                    }.buttonStyle(.plain)
-                    Button(action: { store.resetAllModelRoles() }) {
-                        Text(l.t("自动", "Auto"))
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundColor(c.muted)
-                            .padding(.horizontal, 7).frame(height: 20)
-                            .background(Capsule().fill(c.pillFill))
-                    }.buttonStyle(.plain)
+                    textAction(store.testingArchitecture ? l.t("测试中…", "Testing…") : l.t("测试路由", "Test")) {
+                        store.runArchitecturePipelineTest()
+                    }
+                    textAction(l.t("恢复自动", "Reset"), color: c.muted) {
+                        store.resetAllModelRoles()
+                    }
                 }
 
-                // Row 2: Compact 1-Click Architecture Presets (混编主力 | 三层同驻 | 优势布局) — zero truncation, zero prose!
                 if let presets = org.presets, !presets.isEmpty {
-                    HStack(spacing: 5) {
+                    HStack(spacing: Space.s2) {
                         ForEach(presets) { p in
                             let isCur = p.active == true
-                            let isAdv = p.id == "advantage_hybrid"
                             Button(action: { store.applyArchitecturePreset(presetId: p.id) }) {
-                                HStack(spacing: 4) {
-                                    if isAdv {
-                                        Image(systemName: "cloud.fill")
-                                            .font(.system(size: 9.5))
-                                            .foregroundColor(isCur ? c.accentFg : c.primaryBright)
-                                    }
-                                    Text(l.lang == .zh ? p.title_zh : p.title_en)
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(isCur ? c.accentFg : c.ink)
-                                        .lineLimit(1)
-                                    Text(l.lang == .zh ? p.strategy_zh : p.strategy_en)
-                                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                                        .foregroundColor(isCur ? c.accentFg.opacity(0.85) : c.muted)
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, 7)
-                                .frame(maxWidth: .infinity, minHeight: 24)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(isCur ? c.primary : c.subCardFill)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .strokeBorder(isCur ? c.primary : c.subCardBorder, lineWidth: 0.8)
-                                        )
-                                )
+                                Text(cleanJargonText(l.lang == .zh ? p.title_zh : p.title_en))
+                                    .font(.system(size: 11, weight: isCur ? .semibold : .regular))
+                                    .foregroundColor(isCur ? c.accentFg : c.ink)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, Space.s2)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: Space.s7)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: Radius.button, style: .continuous)
+                                            .fill(isCur ? c.primary : c.subCardFill)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: Radius.button, style: .continuous)
+                                                    .strokeBorder(isCur ? c.primary : c.line, lineWidth: 1)
+                                            )
+                                    )
                             }
                             .buttonStyle(.plain)
                         }
                     }
                 }
 
-                // Row 3: 3-column horizontal sticky drop targets — ALWAYS visible even when scrolling bottom of model pool!
-                HStack(spacing: 5) {
+                HStack(spacing: Space.s2) {
                     compactOrgDropCell(
                         roleKey: "router_search",
-                        shortTitle: l.t("① 调度", "1·Route"),
+                        shortTitle: l.t("调度", "Route"),
                         role: org.roles?.router_search,
                         runnableModels: runnableModels,
                         l: l
                     )
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(c.disabled)
                     compactOrgDropCell(
                         roleKey: "main_reasoning",
-                        shortTitle: l.t("② 主力", "2·Main"),
+                        shortTitle: l.t("主力", "Main"),
                         role: org.roles?.main_reasoning,
                         runnableModels: runnableModels,
                         l: l
                     )
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(c.disabled)
                     compactOrgDropCell(
                         roleKey: "vision",
-                        shortTitle: l.t("③ 视觉", "3·Vision"),
+                        shortTitle: l.t("视觉", "Vision"),
                         role: org.roles?.vision,
                         runnableModels: runnableModels,
                         l: l
                     )
                 }
 
-                // Row 4: Visual 48GB VRAM Stacked Bar
                 if let vb = org.vram_budget, let tot = vb.total_gb, tot > 0 {
                     let rGb = vb.router_gb ?? 0
                     let mGb = vb.main_gb ?? 0
                     let vGb = vb.vision_gb ?? 0
                     let freeCloud = max(0.0, tot - (rGb + 0.4 + vGb))
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: Space.s1) {
                         GeometryReader { geo in
                             let w = max(1, geo.size.width)
                             let rw = min(w * 0.25, w * CGFloat(max(0, rGb + 0.4) / tot))
                             let mw = isCloudHybrid ? 0 : min(w - rw, w * CGFloat(max(0, mGb) / tot))
                             let vw = (isAllRes || isCloudHybrid) ? min(max(0, w - rw - mw), w * CGFloat(max(0, vGb) / tot)) : 0
                             ZStack(alignment: .leading) {
-                                Capsule().fill(c.barTrack)
-                                HStack(spacing: 1.5) {
-                                    if rw > 1 { RoundedRectangle(cornerRadius: 3).fill(c.success).frame(width: max(6, rw)) }
-                                    if mw > 1 { RoundedRectangle(cornerRadius: 3).fill(c.primary).frame(width: max(6, mw)) }
-                                    if vw > 1 { RoundedRectangle(cornerRadius: 3).fill(c.warning).frame(width: max(6, vw)) }
+                                RoundedRectangle(cornerRadius: Radius.bar, style: .continuous)
+                                    .fill(c.barTrack)
+                                HStack(spacing: Space.s1) {
+                                    if rw > 1 { RoundedRectangle(cornerRadius: Radius.bar, style: .continuous).fill(c.primary.opacity(0.45)).frame(width: max(Space.s2, rw)) }
+                                    if mw > 1 { RoundedRectangle(cornerRadius: Radius.bar, style: .continuous).fill(c.primary).frame(width: max(Space.s2, mw)) }
+                                    if vw > 1 { RoundedRectangle(cornerRadius: Radius.bar, style: .continuous).fill(c.warning).frame(width: max(Space.s2, vw)) }
                                 }
-                                .clipShape(Capsule())
+                                .clipShape(RoundedRectangle(cornerRadius: Radius.bar, style: .continuous))
                             }
                         }
-                        .frame(height: 6)
+                        .frame(height: Space.s1)
                         HStack(spacing: Space.s2) {
-                            Text(String(format: "●①%.1fG", rGb + 0.4)).font(.system(size: 10)).foregroundColor(c.success)
+                            Text(String(format: l.t("调度 %.1f GB", "Route %.1f GB"), rGb + 0.4))
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundColor(c.muted)
                             if isCloudHybrid {
-                                Text(l.t("☁②云0G", "☁2:0G")).font(.system(size: 10, weight: .semibold)).foregroundColor(c.primaryBright)
-                                Text(String(format: "●③%.1fG", vGb)).font(.system(size: 10)).foregroundColor(c.warning)
+                                Text(l.t("主力 云端", "Main Cloud"))
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundColor(c.primary)
+                                Text(String(format: l.t("视觉 %.1f GB", "Vision %.1f GB"), vGb))
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundColor(c.muted)
                             } else {
-                                Text(String(format: "●②%.1fG", mGb)).font(.system(size: 10)).foregroundColor(c.primary)
-                                Text(String(format: "●③%.1fG(%@)", vGb, isAllRes ? l.t("同驻", "live") : l.t("热切", "swap"))).font(.system(size: 10)).foregroundColor(c.warning)
+                                Text(String(format: l.t("主力 %.1f GB", "Main %.1f GB"), mGb))
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundColor(c.muted)
+                                Text(String(format: l.t("视觉 %.1f GB (%@)", "Vision %.1f GB (%@)"), vGb, isAllRes ? l.t("常驻", "resident") : l.t("按需加载", "on-demand")))
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundColor(c.muted)
                             }
                             Spacer()
                             if isCloudHybrid {
-                                Text(String(format: l.t("余 %.0fG 显存", "%.0fG free"), freeCloud))
-                                    .font(.system(size: 10, weight: .semibold)).foregroundColor(c.success).lineLimit(1)
-                            } else if let stText = l.lang == .zh ? org.vram_strategy_zh : org.vram_strategy_en {
-                                Text(stText).font(.system(size: 10, weight: .semibold)).foregroundColor(c.primaryBright).lineLimit(1)
+                                Text(String(format: l.t("余 %.0f GB", "%.0f GB free"), freeCloud))
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundColor(c.muted)
+                                    .lineLimit(1)
                             }
                         }
                     }
                 }
             }
-            .padding(Space.s2)
-            .background(slotBg())
+            .padding(Space.s3)
+            .background(cardBorderBg())
         }
+    }
+
+    private func radioCircle(selected: Bool, c: SparkColors) -> some View {
+        Circle()
+            .strokeBorder(selected ? c.primary : c.disabled, lineWidth: selected ? Space.s1 : 2)
+            .frame(width: Space.s4, height: Space.s4)
     }
 
     @ViewBuilder
     func ttftAndModelsSection(_ s: SparkSummary, _ l: L10n) -> some View {
         let c = store.colors
         let allModels = store.inventory.windows + store.inventory.wsl
+        let localModels = allModels.filter { $0.backend != "cloud_api" }
+        let selectionMode = s.inference?.selection_mode ?? "auto"
+        let selectedModel = s.inference?.selected_model ?? ""
 
-        // 0. Compact Pipeline Test Trace (only rendered after running a test — zero clutter at rest)
-        if let stages = s.model_org?.last_test?.stages, !stages.isEmpty {
-            VStack(alignment: .leading, spacing: 3) {
-                if let sum = l.lang == .zh ? s.model_org?.last_test?.summary_zh : s.model_org?.last_test?.summary_en, !sum.isEmpty {
-                    Text(sum)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(s.model_org?.last_test?.ok == true ? c.success : c.primaryBright)
-                }
-                ForEach(stages) { stg in
-                    HStack(alignment: .top, spacing: 5) {
-                        Text(stg.ok ? "✓" : "✗")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(stg.ok ? c.success : c.error)
-                        Text(stg.note_zh)
-                            .font(.system(size: 11))
-                            .foregroundColor(c.body)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            .padding(Space.s2)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(slotBg())
-        }
+        VStack(alignment: .leading, spacing: Space.s3) {
+            // Section 1: Clean Model Selection Radio List (matching 定样 v2)
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(l.t("对话用哪个模型", "Model for Chat"))
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundColor(c.muted)
 
-        // 1. Draggable Model Pool (directly below sticky dock — grab any card and drop onto ① ② ③ above!)
-        VStack(alignment: .leading, spacing: Space.s2) {
-            HStack {
-                Text(l.t("模型池（\(allModels.count)）", "Models (\(allModels.count))"))
-                    .font(.system(size: 13, weight: .semibold)).foregroundColor(c.ink)
-                Text(l.t("拖入上方", "Drag up"))
-                    .font(.system(size: 10.5)).foregroundColor(c.disabled)
-                Spacer()
-                if let curSel = s.inference?.selected_model {
-                    Text(l.t("默认：\(prettyModelName(curSel))", "Active: \(prettyModelName(curSel))"))
-                        .font(.system(size: 11, weight: .medium)).foregroundColor(c.primaryBright).lineLimit(1)
-                }
-            }
-
-            ForEach(allModels) { m in
-                let isSelected = s.inference?.selected_model == m.name
-                let isRunnable = m.runnable ?? (m.location == "ollama")
-                let isCloud = m.backend == "cloud_api"
-                let backendLabel = isCloud ? l.t("云端", "Cloud") : ((m.backend == "llama_cpp") ? "llama.cpp" : ((m.backend == "ollama" || m.location == "ollama") ? "Ollama" : l.t("目录", "Dir")))
-                let statusColor: Color = {
-                    if isCloud { return c.primary }
-                    switch m.self_check_status {
-                    case "ok": return c.success
-                    case "ready": return c.primary
-                    case "error": return c.error
-                    default: return c.warning
-                    }
-                }()
-                let shortName = prettyModelName(m.name)
-                let isRouter = s.model_org?.roles?.router_search?.model == m.name
-                let isMain = s.model_org?.roles?.main_reasoning?.model == m.name
-                let isVision = s.model_org?.roles?.vision?.model == m.name
-
-                let card = VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        if isRunnable {
-                            Image(systemName: "line.3.horizontal")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(c.disabled)
-                        }
-                        Circle().fill(statusColor).frame(width: 7, height: 7)
-                        Text(shortName)
-                            .font(.system(size: 12.5, weight: .semibold)).foregroundColor(c.ink)
-                            .lineLimit(1)
-                        Text(backendLabel)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(isCloud ? c.primaryBright : (m.backend == "llama_cpp" ? c.warningBadgeFg : c.ink))
-                            .padding(.horizontal, 5).frame(height: 17)
-                            .background(Capsule().fill(isCloud ? c.primary.opacity(0.14) : (m.backend == "llama_cpp" ? c.warningBadgeFill : c.pillFill)))
-                        if m.supports_vision == true {
-                            Text(l.t("看图", "Vision"))
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(c.accentFg)
-                                .padding(.horizontal, 5).frame(height: 17)
-                                .background(Capsule().fill(c.primary))
-                        }
-                        if isRouter {
-                            Text(l.t("①调度", "1·Route"))
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundColor(c.success)
-                                .padding(.horizontal, 5).frame(height: 17)
-                                .background(Capsule().fill(c.success.opacity(0.14)))
-                        }
-                        if isMain {
-                            Text(l.t("②主力", "2·Main"))
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundColor(c.primaryBright)
-                                .padding(.horizontal, 5).frame(height: 17)
-                                .background(Capsule().fill(c.primary.opacity(0.14)))
-                        }
-                        if isVision {
-                            Text(l.t("③视觉", "3·Vis"))
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundColor(c.warning)
-                                .padding(.horizontal, 5).frame(height: 17)
-                                .background(Capsule().fill(c.warningBadgeFill.opacity(store.isDarkTheme ? 0.22 : 0.85)))
-                        }
-                        Spacer()
-                        Text(isCloud ? "0G" : (m.size_gb.map { String(format: "%.1fG", $0) } ?? "—"))
-                            .font(.system(size: 11.5, design: .rounded)).monospacedDigit()
-                            .foregroundColor(isCloud ? c.primaryBright : c.muted)
-                    }
-
-                    HStack(spacing: Space.s2) {
-                        let noteText: String = {
-                            if let ttft = m.last_ttft_ms, let tps = m.last_tokens_per_sec {
-                                return l.t("首字 \(ttft)ms · \(String(format: "%.0f", tps)) t/s", "TTFT \(ttft)ms · \(String(format: "%.0f", tps)) t/s")
-                            }
-                            if isCloud {
-                                return l.t("云端 API · 0G 本地显存", "Cloud API · 0G VRAM")
-                            }
-                            return isRunnable ? l.t("就绪 · 拖入上方层位", "Ready · drag up") : m.location
-                        }()
-                        Text(noteText)
-                            .font(.system(size: 11))
-                            .foregroundColor(c.muted)
-                            .lineLimit(1)
-                        Spacer()
-                        if isRunnable {
-                            Menu {
-                                Button(l.t("设为 ① 调度", "1 · Router")) {
-                                    store.assignModelRole(role: "router_search", model: m.name)
-                                }
-                                Button(l.t("设为 ② 主力", "2 · Main")) {
-                                    store.assignModelRole(role: "main_reasoning", model: m.name)
-                                }
-                                Button(l.t("设为 ③ 视觉", "3 · Vision")) {
-                                    store.assignModelRole(role: "vision", model: m.name)
-                                }
-                            } label: {
-                                Text(l.t("分配 ▾", "Role ▾"))
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundColor(c.ink)
-                                    .padding(.horizontal, 7).frame(height: 22)
-                                    .background(Capsule().fill(c.pillFill))
-                            }
-                            .menuStyle(.borderlessButton)
-                            .fixedSize()
-
-                            Button(action: { store.probeSingleModel(m.name) }) {
-                                Text(l.t("测速", "Probe"))
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundColor(c.ink)
-                                    .padding(.horizontal, 7).frame(height: 22)
-                                    .background(Capsule().fill(c.pillFill))
-                            }.buttonStyle(.plain)
-                            Button(action: { store.selectMonitoredModel(mode: "manual", model: m.name) }) {
-                                Text(isSelected ? l.t("使用中", "Active") : l.t("选用", "Use"))
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundColor(isSelected ? c.accentFg : c.ink)
-                                    .padding(.horizontal, 7).frame(height: 22)
-                                    .background(Capsule().fill(isSelected ? c.primary : c.pillFill))
-                            }.buttonStyle(.plain)
-                        }
-                    }
-                }
-                .padding(.vertical, 6)
-                .padding(.horizontal, Space.s2)
-                .background(
-                    RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
-                        .fill(c.subCardFill)
-                        .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(c.subCardBorder, lineWidth: 0.8))
-                )
-
-                if isRunnable && useLiveBlur {
-                    card.onDrag {
-                        NSItemProvider(object: "spark-model://\(m.name)" as NSString)
-                    }
-                } else {
-                    card
-                }
-            }
-        }
-        .padding(Space.s3)
-        .background(slotBg())
-
-        // 2. Compact Self-Check Bar
-        VStack(alignment: .leading, spacing: Space.s2) {
-            HStack(spacing: Space.s2) {
-                Text(l.t("模型自检", "Self-Check"))
-                    .font(.system(size: 13, weight: .semibold)).foregroundColor(c.ink)
-                if let sum = l.lang == .zh ? s.self_check?.summary_zh : s.self_check?.summary_en, !sum.isEmpty {
-                    Text(sum)
-                        .font(.system(size: 11)).foregroundColor(c.primaryBright).lineLimit(1)
-                }
-                Spacer()
-            }
-            if s.self_check?.running == true, let total = s.self_check?.total, total > 0 {
-                let done = s.self_check?.done ?? 0
-                ProgressView(value: Double(done), total: Double(total))
-                    .tint(c.primary)
-            }
-            HStack(spacing: Space.s2) {
-                pillAction(store.selfCheckingModels ? l.t("自检中…", "Checking…") : l.t("快速自检", "Quick Check"), accent: true) {
-                    store.runModelSelfCheck(mode: "static")
-                }
-                pillAction(l.t("全量测速", "Benchmark"), accent: false) {
-                    store.runModelSelfCheck(mode: "live")
-                }
-                pillAction(l.t("自动选模", "Auto"), accent: false) {
-                    store.selectMonitoredModel(mode: "auto")
-                }
-            }
-        }
-        .padding(Space.s3)
-        .background(slotBg())
-
-        // 3. Compact Add Small Models Card
-        VStack(alignment: .leading, spacing: Space.s2) {
-            Text(l.t("添加小模型", "Add Small Models"))
-                .font(.system(size: 13, weight: .semibold)).foregroundColor(c.ink)
-
-            let presets: [(String, String)] = [
-                ("hf.co/tencent/WePocketModel1.0-2B-GGUF:Q4_K_M", "WePocket 2B · 1.4G"),
-                ("hf.co/bartowski/tencent_Hunyuan-1.8B-Instruct-GGUF:Q4_K_M", "混元 1.8B · 1.1G"),
-                ("hf.co/bartowski/tencent_Hunyuan-4B-Instruct-GGUF:Q4_K_M", "混元 4B · 2.4G"),
-                ("qwen3:4b", "Qwen3 4B · 2.5G"),
-                ("qwen2.5vl:7b", "Qwen2.5VL 7B · 看图"),
-                ("gemma3:4b", "Gemma3 4B · 多模态"),
-            ]
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: Space.s2)], alignment: .leading, spacing: Space.s2) {
-                ForEach(presets, id: \.0) { tag, label in
-                    let installed = allModels.contains { $0.name.lowercased() == tag.lowercased() }
-                    Button(action: {
-                        if !installed { store.pullModel(tag: tag) }
-                    }) {
-                        HStack(spacing: 4) {
-                            Image(systemName: installed ? "checkmark.circle.fill" : "arrow.down.circle")
-                                .font(.system(size: 11))
-                            Text(label)
-                                .font(.system(size: 11, weight: .medium))
+                VStack(alignment: .leading, spacing: 0) {
+                    // First item: 自动 (Auto)
+                    Button(action: { store.selectMonitoredModel(mode: "auto") }) {
+                        HStack(spacing: Space.s3) {
+                            radioCircle(selected: selectionMode == "auto", c: c)
+                            Text(l.t("自动", "Auto"))
+                                .font(.system(size: 13, weight: .regular))
+                                .foregroundColor(c.ink)
+                            Spacer(minLength: Space.s2)
+                            Text(l.t("按问题选择，看图时用支持看图的模型", "Auto-selected; uses vision model for images"))
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundColor(c.muted)
                                 .lineLimit(1)
                         }
-                        .foregroundColor(installed ? c.success : c.ink)
-                        .padding(.horizontal, Space.s2).frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
-                                .fill(c.subCardFill)
-                                .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(installed ? c.success.opacity(0.45) : c.subCardBorder, lineWidth: 0.8))
-                        )
+                        .padding(.vertical, Space.s2)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(installed || s.model_pull?.running == true)
-                }
-            }
 
-            HStack(spacing: Space.s2) {
-                TextField(l.t("自定义 Ollama / hf.co 标签", "Custom Ollama / hf.co tag"), text: $store.customPullTag)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
-                    .foregroundColor(c.ink)
-                    .padding(.horizontal, Space.s2)
-                    .frame(height: 28)
-                    .background(
-                        RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
-                            .fill(c.composerFill)
-                            .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(c.composerBorder, lineWidth: 0.9))
-                    )
-                    .onSubmit {
-                        let tag = store.customPullTag
-                        store.customPullTag = ""
-                        store.pullModel(tag: tag)
+                    if !localModels.isEmpty {
+                        Rectangle().fill(c.line).frame(height: 1)
                     }
-                if s.model_pull?.running == true {
-                    Button(action: { store.cancelModelPull() }) {
-                        Text(l.t("取消拉取", "Cancel"))
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, Space.s3).frame(height: 28)
-                            .background(Capsule().fill(c.error))
-                    }.buttonStyle(.plain)
-                } else {
-                    pillAction(l.t("拉取", "Pull"), accent: true) {
-                        let tag = store.customPullTag
-                        store.customPullTag = ""
-                        store.pullModel(tag: tag)
-                    }
-                }
-            }
 
-            if let mp = s.model_pull, (mp.running == true || (mp.message_zh?.isEmpty == false)) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: Space.s2) {
-                        Text(l.t(mp.message_zh ?? "", mp.message_en ?? ""))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(mp.status == "failed" ? c.error : (mp.status == "cancelled" ? c.warning : c.primaryBright))
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        if mp.running == true {
-                            Button(action: { store.cancelModelPull() }) {
-                                Text(l.t("打断", "Stop"))
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundColor(c.error)
-                                    .padding(.horizontal, 7).frame(height: 20)
-                                    .background(Capsule().fill(c.error.opacity(0.14)))
-                            }.buttonStyle(.plain)
+                    ForEach(Array(localModels.enumerated()), id: \.element.id) { idx, m in
+                        let isRunnable = m.runnable ?? (m.location == "ollama")
+                        let isSelected = (selectionMode == "manual" && selectedModel == m.name)
+                        let metaParts: [String] = {
+                            var parts: [String] = []
+                            if let sz = m.size_gb {
+                                parts.append(String(format: "%.1f GB", sz))
+                            }
+                            if m.backend == "llama_cpp" {
+                                parts.append("llama.cpp")
+                            }
+                            if m.supports_vision == true {
+                                parts.append(l.t("能看图", "Vision"))
+                            }
+                            if let ttft = m.last_ttft_ms {
+                                if let tps = m.last_tokens_per_sec {
+                                    parts.append(l.t("首字 \(ttft) ms · \(Int(round(tps))) tok/s", "TTFT \(ttft) ms · \(Int(round(tps))) tok/s"))
+                                } else {
+                                    parts.append(l.t("首字 \(ttft) ms", "TTFT \(ttft) ms"))
+                                }
+                            } else if isRunnable {
+                                parts.append(l.t("未测速", "Not tested"))
+                            } else {
+                                parts.append(l.t("本地目录", "Local folder"))
+                            }
+                            return parts
+                        }()
+
+                        Button(action: {
+                            if isRunnable {
+                                store.selectMonitoredModel(mode: "manual", model: m.name)
+                            }
+                        }) {
+                            HStack(spacing: Space.s3) {
+                                radioCircle(selected: isSelected, c: c)
+                                    .opacity(isRunnable ? 1.0 : 0.35)
+                                Text(m.name)
+                                    .font(.system(size: 13, weight: .regular))
+                                    .foregroundColor(isRunnable ? c.ink : c.muted)
+                                    .lineLimit(1)
+                                Spacer(minLength: Space.s2)
+                                Text(metaParts.joined(separator: " · "))
+                                    .font(.system(size: 11, weight: .regular, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(c.muted)
+                                    .lineLimit(1)
+                            }
+                            .padding(.vertical, Space.s2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!isRunnable)
+
+                        if idx < localModels.count - 1 {
+                            Rectangle().fill(c.line).frame(height: 1)
                         }
                     }
-                    if mp.running == true {
-                        ProgressView(value: Double(mp.percent ?? 0), total: 100.0)
-                            .tint(c.primary)
+
+                    if localModels.isEmpty {
+                        Rectangle().fill(c.line).frame(height: 1)
+                        Text(store.connected
+                            ? l.t("未检测到已安装模型", "No installed models found")
+                            : l.t("离线状态下无法获取模型列表", "Offline — model list unavailable"))
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundColor(c.muted)
+                            .padding(.vertical, Space.s2)
                     }
                 }
-                .padding(.top, 2)
+            }
+
+            // Section 2: One-line Benchmark Result + Single Primary Blue Button [测速]
+            HStack(spacing: Space.s3) {
+                let benchLine: String = {
+                    guard let inf = s.inference else {
+                        return l.t("尚未测速", "Not benchmarked yet")
+                    }
+                    if let ttft = inf.last_ttft_ms {
+                        let tpsPart = inf.last_tokens_per_sec.map { String(format: " · %.0f tok/s", $0) } ?? ""
+                        let atPart = inf.last_probe_at.map { " \($0)" } ?? ""
+                        return l.t("上次测速\(atPart) · 首字 \(ttft) ms\(tpsPart)", "Last test\(atPart) · TTFT \(ttft) ms\(tpsPart)")
+                    }
+                    let diag = cleanJargonText(l.lang == .zh ? inf.diagnosis_zh : inf.diagnosis_en)
+                    return diag.isEmpty ? l.t("尚未测速", "Not benchmarked yet") : diag
+                }()
+                Text(benchLine)
+                    .font(.system(size: 11, weight: .regular, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(c.muted)
+                    .lineLimit(2)
+                Spacer(minLength: Space.s2)
+                primaryAction(store.probingTTFT ? l.t("测速中…", "Testing…") : l.t("测速", "Benchmark")) {
+                    store.probeTTFT()
+                }
+            }
+
+            // Section 3: Experimental Features Toggle Row (matches 定样 v2; default OFF)
+            VStack(alignment: .leading, spacing: Space.s3) {
+                Rectangle().fill(c.line).frame(height: 1)
+                HStack(spacing: Space.s3) {
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        Text(l.t("实验功能", "Experimental Features"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(c.ink)
+                        Text(l.t("三层模型编排、云端路由、实时画面、工具启动", "3-tier model routing, cloud models, live view, local tools"))
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundColor(c.muted)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $store.experimentalFeaturesEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+            }
+            .padding(.top, Space.s2)
+
+            // Experimental Model Panels (HIDDEN by default; code preserved!)
+            if store.experimentalFeaturesEnabled {
+                if let stages = s.model_org?.last_test?.stages, !stages.isEmpty {
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        if let sum = l.lang == .zh ? s.model_org?.last_test?.summary_zh : s.model_org?.last_test?.summary_en, !sum.isEmpty {
+                            Text(cleanJargonText(sum))
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(s.model_org?.last_test?.ok == true ? c.success : c.ink)
+                        }
+                        ForEach(stages) { stg in
+                            HStack(alignment: .top, spacing: Space.s2) {
+                                Text(stg.ok ? "✓" : "✗")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(stg.ok ? c.success : c.error)
+                                Text(cleanJargonText(stg.note_zh))
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundColor(c.body)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .padding(Space.s3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(cardBorderBg())
+                }
+
+                // Draggable Model Pool (including Cloud API models)
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    HStack {
+                        Text(l.t("模型池（\(allModels.count)）", "Model Pool (\(allModels.count))"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(c.ink)
+                        Text(l.t("拖入上方槽位", "Drag to dock"))
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundColor(c.disabled)
+                        Spacer()
+                    }
+
+                    ForEach(allModels) { m in
+                        let isSelected = s.inference?.selected_model == m.name
+                        let isRunnable = m.runnable ?? (m.location == "ollama")
+                        let isCloud = m.backend == "cloud_api"
+                        let backendLabel = isCloud ? l.t("云端", "Cloud") : ((m.backend == "llama_cpp") ? "llama.cpp" : ((m.backend == "ollama" || m.location == "ollama") ? "Ollama" : l.t("目录", "Folder")))
+                        let shortName = prettyModelName(m.name)
+                        let isRouter = s.model_org?.roles?.router_search?.model == m.name
+                        let isMain = s.model_org?.roles?.main_reasoning?.model == m.name
+                        let isVision = s.model_org?.roles?.vision?.model == m.name
+
+                        let card = VStack(alignment: .leading, spacing: Space.s1) {
+                            HStack(spacing: Space.s2) {
+                                Text(shortName)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(c.ink)
+                                    .lineLimit(1)
+                                Text(backendLabel)
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundColor(c.muted)
+                                if m.supports_vision == true {
+                                    Text(l.t("能看图", "Vision"))
+                                        .font(.system(size: 11, weight: .regular))
+                                        .foregroundColor(c.primary)
+                                }
+                                if isRouter {
+                                    Text(l.t("调度", "Route"))
+                                        .font(.system(size: 11, weight: .regular))
+                                        .foregroundColor(c.muted)
+                                }
+                                if isMain {
+                                    Text(l.t("主力", "Main"))
+                                        .font(.system(size: 11, weight: .regular))
+                                        .foregroundColor(c.primary)
+                                }
+                                if isVision {
+                                    Text(l.t("视觉", "Vision"))
+                                        .font(.system(size: 11, weight: .regular))
+                                        .foregroundColor(c.warning)
+                                }
+                                Spacer()
+                                Text(isCloud ? l.t("云端", "Cloud") : (m.size_gb.map { String(format: "%.1f GB", $0) } ?? "—"))
+                                    .font(.system(size: 11, weight: .regular, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(c.muted)
+                            }
+
+                            HStack(spacing: Space.s2) {
+                                let noteText: String = {
+                                    if let ttft = m.last_ttft_ms, let tps = m.last_tokens_per_sec {
+                                        return l.t("首字 \(ttft) ms · \(Int(round(tps))) tok/s", "TTFT \(ttft) ms · \(Int(round(tps))) tok/s")
+                                    }
+                                    if isCloud { return l.t("云端 API", "Cloud API") }
+                                    return isRunnable ? l.t("拖入上方分配角色", "Drag to assign role") : m.location
+                                }()
+                                Text(noteText)
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundColor(c.muted)
+                                    .lineLimit(1)
+                                Spacer()
+                                if isRunnable {
+                                    Menu {
+                                        Button(l.t("设为调度模型", "Set as Router")) {
+                                            store.assignModelRole(role: "router_search", model: m.name)
+                                        }
+                                        Button(l.t("设为主力模型", "Set as Main")) {
+                                            store.assignModelRole(role: "main_reasoning", model: m.name)
+                                        }
+                                        Button(l.t("设为视觉模型", "Set as Vision")) {
+                                            store.assignModelRole(role: "vision", model: m.name)
+                                        }
+                                    } label: {
+                                        Text(l.t("角色", "Role"))
+                                            .font(.system(size: 11, weight: .regular))
+                                            .foregroundColor(c.primary)
+                                    }
+                                    .menuStyle(.borderlessButton)
+                                    .fixedSize()
+
+                                    Button(action: { store.probeSingleModel(m.name) }) {
+                                        Text(l.t("测速", "Probe"))
+                                            .font(.system(size: 11, weight: .regular))
+                                            .foregroundColor(c.primary)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button(action: { store.selectMonitoredModel(mode: "manual", model: m.name) }) {
+                                        Text(isSelected ? l.t("使用中", "Active") : l.t("选用", "Use"))
+                                            .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                                            .foregroundColor(isSelected ? c.ink : c.primary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .padding(Space.s2)
+                        .background(
+                            RoundedRectangle(cornerRadius: Radius.button, style: .continuous)
+                                .fill(c.subCardFill)
+                                .overlay(RoundedRectangle(cornerRadius: Radius.button, style: .continuous).strokeBorder(c.line, lineWidth: 1))
+                        )
+
+                        if isRunnable && useLiveBlur {
+                            card.onDrag {
+                                NSItemProvider(object: "spark-model://\(m.name)" as NSString)
+                            }
+                        } else {
+                            card
+                        }
+                    }
+                }
+                .padding(Space.s3)
+                .background(cardBorderBg())
+
+                // Experimental Self-Check Bar
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    HStack(spacing: Space.s2) {
+                        Text(l.t("批量模型检查", "Batch Model Check"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(c.ink)
+                        if let sum = l.lang == .zh ? s.self_check?.summary_zh : s.self_check?.summary_en, !sum.isEmpty {
+                            Text(sum)
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundColor(c.muted)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                    }
+                    if s.self_check?.running == true, let total = s.self_check?.total, total > 0 {
+                        let done = s.self_check?.done ?? 0
+                        ProgressView(value: Double(done), total: Double(total))
+                            .tint(c.primary)
+                    }
+                    HStack(spacing: Space.s2) {
+                        textAction(store.selfCheckingModels ? l.t("检查中…", "Checking…") : l.t("快速检查", "Quick Check")) {
+                            store.runModelSelfCheck(mode: "static")
+                        }
+                        textAction(l.t("全部测速", "Test All")) {
+                            store.runModelSelfCheck(mode: "live")
+                        }
+                    }
+                }
+                .padding(Space.s3)
+                .background(cardBorderBg())
+
+                // Experimental Add Small Models & Custom Pull
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    Text(l.t("下载模型", "Pull Models"))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(c.ink)
+
+                    let presets: [(String, String)] = [
+                        ("hf.co/tencent/WePocketModel1.0-2B-GGUF:Q4_K_M", "WePocket 2B · 1.4 GB"),
+                        ("hf.co/bartowski/tencent_Hunyuan-1.8B-Instruct-GGUF:Q4_K_M", "混元 1.8B · 1.1 GB"),
+                        ("hf.co/bartowski/tencent_Hunyuan-4B-Instruct-GGUF:Q4_K_M", "混元 4B · 2.4 GB"),
+                        ("qwen3:4b", "Qwen3 4B · 2.5 GB"),
+                        ("qwen2.5vl:7b", "Qwen2.5VL 7B · 能看图"),
+                        ("gemma3:4b", "Gemma3 4B · 能看图"),
+                    ]
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 152), spacing: Space.s2)], alignment: .leading, spacing: Space.s2) {
+                        ForEach(presets, id: \.0) { tag, label in
+                            let installed = allModels.contains { $0.name.lowercased() == tag.lowercased() }
+                            Button(action: {
+                                if !installed { store.pullModel(tag: tag) }
+                            }) {
+                                HStack(spacing: Space.s1) {
+                                    Image(systemName: installed ? "checkmark.circle.fill" : "arrow.down.circle")
+                                        .font(.system(size: 11))
+                                    Text(label)
+                                        .font(.system(size: 11, weight: .regular))
+                                        .lineLimit(1)
+                                }
+                                .foregroundColor(installed ? c.success : c.ink)
+                                .padding(.horizontal, Space.s2)
+                                .frame(maxWidth: .infinity, minHeight: Space.s7, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: Radius.button, style: .continuous)
+                                        .fill(c.subCardFill)
+                                        .overlay(RoundedRectangle(cornerRadius: Radius.button, style: .continuous).strokeBorder(installed ? c.success.opacity(0.45) : c.line, lineWidth: 1))
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(installed || s.model_pull?.running == true)
+                        }
+                    }
+
+                    HStack(spacing: Space.s2) {
+                        TextField(l.t("自定义 Ollama / hf.co 标签", "Custom Ollama / hf.co tag"), text: $store.customPullTag)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundColor(c.ink)
+                            .padding(.horizontal, Space.s2)
+                            .frame(height: Space.s8)
+                            .background(
+                                RoundedRectangle(cornerRadius: Radius.button, style: .continuous)
+                                    .fill(c.composerFill)
+                                    .overlay(RoundedRectangle(cornerRadius: Radius.button, style: .continuous).strokeBorder(c.composerBorder, lineWidth: 1))
+                            )
+                            .onSubmit {
+                                let tag = store.customPullTag
+                                store.customPullTag = ""
+                                store.pullModel(tag: tag)
+                            }
+                        if s.model_pull?.running == true {
+                            textAction(l.t("取消", "Cancel"), color: c.error) {
+                                store.cancelModelPull()
+                            }
+                        } else {
+                            textAction(l.t("下载", "Pull")) {
+                                let tag = store.customPullTag
+                                store.customPullTag = ""
+                                store.pullModel(tag: tag)
+                            }
+                        }
+                    }
+
+                    if let mp = s.model_pull, (mp.running == true || (mp.message_zh?.isEmpty == false)) {
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            HStack(spacing: Space.s2) {
+                                Text(l.t(mp.message_zh ?? "", mp.message_en ?? ""))
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundColor(mp.status == "failed" ? c.error : (mp.status == "cancelled" ? c.warning : c.muted))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer()
+                                if mp.running == true {
+                                    textAction(l.t("停止", "Stop"), color: c.error) {
+                                        store.cancelModelPull()
+                                    }
+                                }
+                            }
+                            if mp.running == true {
+                                ProgressView(value: Double(mp.percent ?? 0), total: 100.0)
+                                    .tint(c.primary)
+                            }
+                        }
+                    }
+                }
+                .padding(Space.s3)
+                .background(cardBorderBg())
             }
         }
-        .padding(Space.s3)
-        .background(slotBg())
+    }
+
+    func cardBorderBg() -> some View {
+        let c = store.colors
+        return RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
+            .strokeBorder(c.line, lineWidth: 1)
     }
 
     func slotBg() -> some View {
         let c = store.colors
         return RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous)
-            .fill(c.slotFill)
-            .overlay(RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous).strokeBorder(c.slotBorder, lineWidth: 0.9))
+            .fill(c.cardFill)
+            .overlay(RoundedRectangle(cornerRadius: Radius.nestedSlot, style: .continuous).strokeBorder(c.line, lineWidth: 1))
     }
 
-    func pillAction(_ title: String, accent: Bool, action: @escaping () -> Void) -> some View {
+    func primaryAction(_ title: String, action: @escaping () -> Void) -> some View {
         let c = store.colors
         return Button(action: action) {
             Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(accent ? c.accentFg : c.ink)
-                .padding(.horizontal, Space.s3).frame(height: 28)
-                .background(Capsule().fill(accent ? c.primary : c.pillFill))
-        }.buttonStyle(.plain)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(c.accentFg)
+                .padding(.horizontal, Space.s4)
+                .frame(height: Space.s8)
+                .background(
+                    RoundedRectangle(cornerRadius: Radius.button, style: .continuous)
+                        .fill(c.primary)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    func textAction(_ title: String, color: Color? = nil, action: @escaping () -> Void) -> some View {
+        let c = store.colors
+        return Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .regular))
+                .foregroundColor(color ?? c.primary)
+                .padding(.horizontal, Space.s2)
+                .frame(height: Space.s8)
+        }
+        .buttonStyle(.plain)
+    }
+
+    func pillAction(_ title: String, accent: Bool, action: @escaping () -> Void) -> some View {
+        if accent {
+            return AnyView(primaryAction(title, action: action))
+        } else {
+            return AnyView(textAction(title, action: action))
+        }
     }
 }
 
@@ -4527,6 +5355,12 @@ class AppController: NSObject, NSApplicationDelegate {
         false
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        store.stopDesktopTabAutoRefresh()
+        store.stopLiveDesktopStreaming()
+        store.stopSSHTunnel()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = makeSparkMenuBarIcon()
@@ -4573,7 +5407,7 @@ class AppController: NSObject, NSApplicationDelegate {
         p.isReleasedWhenClosed = false
         p.backgroundColor = .clear
         p.isOpaque = false
-        p.hasShadow = true // Native macOS WindowServer shadow traces the exact rounded silhouette with zero rectangular halo
+        p.hasShadow = true
         p.isMovableByWindowBackground = true
         p.hidesOnDeactivate = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -4592,18 +5426,15 @@ class AppController: NSObject, NSApplicationDelegate {
 
     func morphMainPanel(expanded: Bool, wide: Bool) {
         guard let p = mainPanel else { return }
-        // Disable full-window background drag when expanded so dragging model cards or selecting text never drags the window;
-        // top 82px title bar stays 100% draggable via WindowTitleDragHandle + GlassPanel fallback.
         p.isMovableByWindowBackground = !expanded
         p.allowBackgroundDrag = !expanded
-        p.titleBarDragHeight = expanded ? 82 : 0
+        p.titleBarDragHeight = expanded ? 64 : 0
         let newSize: NSSize = expanded
             ? (wide ? NSSize(width: 660, height: 640) : NSSize(width: 520, height: 640))
             : NSSize(width: 420, height: 200)
         let vis = (p.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let cur = p.frame
         let topY = cur.maxY
-        // Anchor exact top-left corner in place; only clamp if expanding would cross screen edge
         let clampedX = min(max(vis.minX + 12, cur.origin.x), max(vis.minX + 12, vis.maxX - newSize.width - 12))
         let clampedY = min(max(vis.minY + 12, topY - newSize.height), max(vis.minY + 12, vis.maxY - newSize.height - 12))
         p.setFrame(NSRect(origin: NSPoint(x: clampedX, y: clampedY), size: newSize), display: true, animate: false)
@@ -4628,6 +5459,9 @@ class AppController: NSObject, NSApplicationDelegate {
     func ensureMainPanelVisible() {
         if let p = mainPanel {
             p.orderFrontRegardless()
+            if store.isPageExpanded && store.activeTab == 1 {
+                store.syncDesktopAutoRefresh()
+            }
             return
         }
         let sz = store.isPageExpanded
@@ -4636,8 +5470,14 @@ class AppController: NSObject, NSApplicationDelegate {
         let p = makePanel(id: "main", size: sz, offsetY: 24, root:
             UnifiedSparkWindowView(
                 store: store,
-                onHide: { [weak self] in self?.mainPanel?.orderOut(nil) },
+                onHide: { [weak self] in
+                    self?.store.stopDesktopTabAutoRefresh()
+                    self?.store.stopLiveDesktopStreaming()
+                    self?.mainPanel?.orderOut(nil)
+                },
                 onShowCompact: { [weak self] in
+                    self?.store.stopDesktopTabAutoRefresh()
+                    self?.store.stopLiveDesktopStreaming()
                     self?.mainPanel?.orderOut(nil)
                     self?.showCompact()
                 },
@@ -4646,7 +5486,7 @@ class AppController: NSObject, NSApplicationDelegate {
         )
         p.isMovableByWindowBackground = !store.isPageExpanded
         p.allowBackgroundDrag = !store.isPageExpanded
-        p.titleBarDragHeight = store.isPageExpanded ? 82 : 0
+        p.titleBarDragHeight = store.isPageExpanded ? 64 : 0
         mainPanel = p
         p.orderFrontRegardless()
     }
@@ -4654,6 +5494,7 @@ class AppController: NSObject, NSApplicationDelegate {
     func showExpanded() {
         if let p = mainPanel {
             if p.isVisible && !store.isPageExpanded {
+                store.stopDesktopTabAutoRefresh()
                 p.orderOut(nil)
             } else {
                 p.orderFrontRegardless()
@@ -4672,38 +5513,53 @@ class AppController: NSObject, NSApplicationDelegate {
     @objc func openMenu() {
         let l = store.l10n
         let m = NSMenu()
-        let statusTitle: String = {
-            if store.useDemoMode { return l.t("状态：演示模式", "Status: Demo Mode") }
-            if !store.connected { return l.t("状态：未连接本地服务", "Status: Daemon Offline") }
-            if store.summary.node_state == "offline" { return l.t("状态：RTX 工作站离线", "Status: RTX Offline") }
-            let mode = store.summary.collector_mode == "ssh_monitor" ? "SSH" : "Live"
-            return l.t("状态：实时在线 (\(mode))", "Status: Connected (\(mode))")
+        let stateLabel = store.displayState.label(l)
+        let connSuffix: String = {
+            if store.useDemoMode { return l.t(" · 演示", " · Demo") }
+            if store.connectionMode == .sshTunnel { return l.t(" · SSH 隧道", " · SSH Tunnel") }
+            return ""
         }()
-        let statusRow = m.addItem(withTitle: statusTitle, action: nil, keyEquivalent: "")
+        let statusRow = m.addItem(withTitle: l.t("状态：\(stateLabel)\(connSuffix)", "Status: \(stateLabel)\(connSuffix)"), action: nil, keyEquivalent: "")
         statusRow.isEnabled = false
         m.addItem(.separator())
+
         func add(_ title: String, _ tag: Int, _ on: Bool = false) {
             let item = m.addItem(withTitle: title, action: #selector(handleMenu(_:)), keyEquivalent: "")
             item.target = self
             item.tag = tag
             item.state = on ? .on : .off
         }
-        add(l.t("1:1 静默小卡", "1:1 Compact Card"), 1, compactPanel?.isVisible == true)
-        add(l.t("一体化主窗口（小组件形态）", "Unified Window (Widget)"), 2, mainPanel?.isVisible == true && !store.isPageExpanded)
-        add(l.t("展开完整页面（对话 / 虚拟屏 / 模型）", "Expand Full Page"), 3, mainPanel?.isVisible == true && store.isPageExpanded)
+
+        add(l.t("1:1 小组件", "1:1 Compact Widget"), 1, compactPanel?.isVisible == true)
+        add(l.t("2:1 小组件", "2:1 Widget"), 2, mainPanel?.isVisible == true && !store.isPageExpanded)
+        add(l.t("控制台（对话 / 桌面 / 模型）", "Console (Chat / Desktop / Models)"), 3, mainPanel?.isVisible == true && store.isPageExpanded)
         m.addItem(.separator())
-        add(l.t("保持置顶", "Keep on Top"), 4, prefs.bool(forKey: "spark_pin"))
-        add(l.t("按需首字延迟检测 (TTFT)", "Probe TTFT Now"), 5)
+
+        add(l.t("连接地址与 SSH 隧道…", "Connection & SSH Tunnel…"), 12)
         add(l.t("立即刷新", "Refresh Now"), 6)
+        add(l.t("保持置顶", "Keep on Top"), 4, prefs.bool(forKey: "spark_pin"))
         m.addItem(.separator())
-        add(l.t("外观：浅色纯净白", "Appearance: Clean Light"), 15, store.theme == .light)
-        add(l.t("外观：深色夜幕", "Appearance: Dark Glass"), 16, store.theme == .dark)
-        m.addItem(.separator())
+
+        // Language
         add("简体中文", 10, store.lang == .zh)
         add("English", 11, store.lang == .en)
         m.addItem(.separator())
-        add(l.t("一键内嵌部署到 RTX…", "Deploy & Connect RTX…"), 14)
-        add(l.t("连接设置…", "Connection Settings…"), 12)
+
+        // Appearance: Light / Dark
+        add(l.t("外观：浅色", "Appearance: Light"), 15, store.theme == .light)
+        add(l.t("外观：深色", "Appearance: Dark"), 16, store.theme == .dark)
+        m.addItem(.separator())
+
+        // Chat font size (affects chat body only)
+        add(l.t("字号：小 (12 pt)", "Text Size: Small (12 pt)"), 21, Int(round(store.chatFontSize)) == 12)
+        add(l.t("字号：默认 (13 pt)", "Text Size: Default (13 pt)"), 22, Int(round(store.chatFontSize)) == 13)
+        add(l.t("字号：大 (15 pt)", "Text Size: Large (15 pt)"), 23, Int(round(store.chatFontSize)) == 15)
+        add(l.t("字号：特大 (17 pt)", "Text Size: Extra Large (17 pt)"), 24, Int(round(store.chatFontSize)) >= 17)
+        m.addItem(.separator())
+
+        // Experimental features toggle (default OFF)
+        add(l.t("实验功能", "Experimental Features"), 17, store.experimentalFeaturesEnabled)
+        add(l.t("部署服务到 RTX…", "Deploy Daemon to RTX…"), 14)
         add(l.t("演示模式", "Demo Mode"), 13, store.useDemoMode)
         m.addItem(.separator())
         add(l.t("退出 RTX Spark", "Quit RTX Spark"), 99)
@@ -4720,17 +5576,31 @@ class AppController: NSObject, NSApplicationDelegate {
             prefs.set(pin, forKey: "spark_pin")
             [compactPanel, mainPanel].forEach { $0?.level = pin ? .floating : .normal }
         case 5: store.probeTTFT()
-        case 6: store.refreshNow()
+        case 6: store.reconnectNow()
         case 10: store.setLanguage(.zh)
         case 11: store.setLanguage(.en)
         case 15: store.setTheme(.light)
         case 16: store.setTheme(.dark)
+        case 21: store.setChatFontSize(12)
+        case 22: store.setChatFontSize(13)
+        case 23: store.setChatFontSize(15)
+        case 24: store.setChatFontSize(17)
+        case 17:
+            store.experimentalFeaturesEnabled.toggle()
         case 12: showConnectionDialog()
         case 14: showDeployToRTXDialog(pendingPrompt: nil, pendingAction: nil)
         case 13:
             store.useDemoMode.toggle()
+            if store.useDemoMode {
+                store.stopSSHTunnel()
+            } else if store.connectionMode == .sshTunnel {
+                store.startSSHTunnel()
+            }
             store.refreshNow()
         default:
+            store.stopDesktopTabAutoRefresh()
+            store.stopLiveDesktopStreaming()
+            store.stopSSHTunnel()
             NSApp.terminate(nil)
         }
     }
@@ -4738,49 +5608,101 @@ class AppController: NSObject, NSApplicationDelegate {
     func showConnectionDialog() {
         let l = store.l10n
         let alert = NSAlert()
-        alert.messageText = l.t("连接 RTX Spark 控制服务", "Connect to RTX Spark Daemon")
+        alert.messageText = l.t("连接设置", "Connection Settings")
         alert.informativeText = l.t(
-            "填写局域网或 Tailscale 上的服务地址（如 http://100.x.x.x:7860）及可选访问令牌。默认 30 秒低频刷新并凸显峰值。",
-            "Enter the LAN or Tailscale daemon URL (e.g. http://100.x.x.x:7860) and optional Bearer token. Uses calm 30s peak-aware refresh."
+            "可选择直连地址，或通过 SSH 隧道将本地 17860 端口转发到 RTX 的 127.0.0.1:7860。两种方式均携带访问令牌。",
+            "Connect via Direct URL or SSH Tunnel (forwards local 17860 to RTX 127.0.0.1:7860). Bearer token is sent in both modes."
         )
-        let stack = NSStackView(frame: NSRect(x: 0, y: 0, width: 320, height: 60))
+
+        let stack = NSStackView(frame: NSRect(x: 0, y: 0, width: 340, height: 224))
         stack.orientation = .vertical
+        stack.alignment = .leading
         stack.spacing = 8
+
+        let modeControl = NSSegmentedControl(
+            labels: [l.t("直连地址", "Direct URL"), l.t("SSH 隧道", "SSH Tunnel")],
+            trackingMode: .selectOne,
+            target: nil,
+            action: nil
+        )
+        modeControl.selectedSegment = (store.connectionMode == .sshTunnel) ? 1 : 0
+        modeControl.frame.size.width = 340
+
+        let directLabel = NSTextField(labelWithString: l.t("直连地址", "Direct URL"))
+        directLabel.font = NSFont.systemFont(ofSize: 11)
         let urlField = NSTextField(string: store.baseURL)
         urlField.placeholderString = "http://100.x.x.x:7860"
+        urlField.frame.size.width = 340
+
+        let sshLabel = NSTextField(labelWithString: l.t("SSH 隧道（user@host 与密钥路径）", "SSH Tunnel (user@host & key path)"))
+        sshLabel.font = NSFont.systemFont(ofSize: 11)
+        let sshTargetField = NSTextField(string: store.sshTunnelTarget)
+        sshTargetField.placeholderString = l.t("user@192.168.x.x（可选 :端口）", "user@192.168.x.x (optional :port)")
+        sshTargetField.frame.size.width = 340
+
+        let sshKeyField = NSTextField(string: store.sshTunnelKey)
+        sshKeyField.placeholderString = l.t("SSH 密钥路径（如 ~/.ssh/id_ed25519）", "SSH key path (e.g. ~/.ssh/id_ed25519)")
+        sshKeyField.frame.size.width = 340
+
+        let tokenLabel = NSTextField(labelWithString: l.t("访问令牌（Bearer Token）", "Bearer Token"))
+        tokenLabel.font = NSFont.systemFont(ofSize: 11)
         let tokenField = NSSecureTextField(string: store.token)
         tokenField.placeholderString = l.t("访问令牌（可选）", "Bearer Token (optional)")
-        stack.addArrangedSubview(urlField)
-        stack.addArrangedSubview(tokenField)
+        tokenField.frame.size.width = 340
+
+        let fields: [NSView] = [modeControl, directLabel, urlField, sshLabel, sshTargetField, sshKeyField, tokenLabel, tokenField]
+        for v in fields {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            v.widthAnchor.constraint(equalToConstant: 340).isActive = true
+            stack.addArrangedSubview(v)
+        }
         alert.accessoryView = stack
         alert.addButton(withTitle: l.t("保存并连接", "Save & Connect"))
         alert.addButton(withTitle: l.t("取消", "Cancel"))
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn {
-            store.updateConnection(url: urlField.stringValue, token: tokenField.stringValue)
+            if modeControl.selectedSegment == 1 {
+                var rawTarget = sshTargetField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                var port = store.sshTunnelPort
+                if let colonIdx = rawTarget.lastIndex(of: ":"),
+                   let parsedPort = Int(rawTarget[rawTarget.index(after: colonIdx)...]),
+                   (1...65535).contains(parsedPort) {
+                    port = parsedPort
+                    rawTarget = String(rawTarget[..<colonIdx])
+                }
+                store.updateSSHTunnelConnection(
+                    target: rawTarget,
+                    keyPath: sshKeyField.stringValue,
+                    port: port,
+                    token: tokenField.stringValue
+                )
+            } else {
+                store.updateConnection(url: urlField.stringValue, token: tokenField.stringValue)
+            }
         }
     }
 
     func showDeployToRTXDialog(pendingPrompt: String?, pendingAction: String?) {
         let l = store.l10n
         let alert = NSAlert()
-        alert.messageText = l.t("首次执行 · 一键内嵌部署并连通 RTX", "First Command · Deploy & Connect RTX")
+        alert.messageText = l.t("首次执行 · 部署并连接 RTX", "First Command · Deploy & Connect RTX")
         let pendingHint: String = {
             if let p = pendingPrompt, !p.isEmpty {
                 return l.t("部署连通后将自动执行：「\(p)」\n", "Will automatically run: \"\(p)\"\n")
             }
             if pendingAction == "screenshot" {
-                return l.t("部署连通后将自动截取真实 RTX 桌面画面。\n", "Will automatically capture live RTX desktop screenshot.\n")
+                return l.t("部署连通后将自动获取 RTX 桌面画面。\n", "Will automatically capture live RTX desktop screenshot.\n")
             }
             return ""
         }()
         alert.informativeText = pendingHint + l.t(
-            "只需一次性鉴权推送 RTX 控制服务（自动配好局域网防火墙、随机 Token 与开机自启，不改动原有只读密钥，密码仅内存使用不落盘）。之后所有指令直连 RTX，无需再输密码。",
-            "One-time SSH bootstrap to install & start the RTX daemon (LAN-only firewall, random Bearer token, logon startup; read-only monitor key stays untouched and password is never stored)."
+            "一次性通过 SSH 部署 RTX 服务（自动配置随机 Token 与登录启动，密码仅在内存中使用不落盘）。",
+            "One-time SSH bootstrap to install & start the RTX daemon (random Bearer token, logon startup; password is never stored)."
         )
 
-        let stack = NSStackView(frame: NSRect(x: 0, y: 0, width: 340, height: 96))
+        let stack = NSStackView(frame: NSRect(x: 0, y: 0, width: 340, height: 152))
         stack.orientation = .vertical
+        stack.alignment = .leading
         stack.spacing = 8
 
         let defaultTarget = store.summary.ssh_target ?? prefs.string(forKey: "spark_last_ssh_target") ?? ""
@@ -4788,19 +5710,38 @@ class AppController: NSObject, NSApplicationDelegate {
         targetField.placeholderString = l.t("RTX SSH 地址（如 user@192.168.x.x）", "RTX SSH target (e.g. user@192.168.x.x)")
 
         let passField = NSSecureTextField(string: "")
-        passField.placeholderString = l.t("Windows 登录密码（若已配免密公钥可留空）", "Windows login password (leave blank if key-based)")
+        passField.placeholderString = l.t("Windows 登录密码（已配密钥可留空）", "Windows login password (blank if key-based)")
 
         let rootsField = NSTextField(string: prefs.string(forKey: "spark_last_media_roots") ?? "")
-        rootsField.placeholderString = l.t("授权素材目录（可选，逗号分隔，如 D:\\Media；留空自动扫常用目录）", "Media roots (optional, comma-separated, e.g. D:\\Media)")
+        rootsField.placeholderString = l.t("授权素材目录（可选，逗号分隔，如 D:\\Media）", "Media roots (optional, comma-separated, e.g. D:\\Media)")
 
-        stack.addArrangedSubview(targetField)
-        stack.addArrangedSubview(passField)
-        stack.addArrangedSubview(rootsField)
+        let lanCheckbox = NSButton(
+            checkboxWithTitle: l.t("允许手机在局域网访问", "Allow phone access on LAN"),
+            target: nil,
+            action: nil
+        )
+        lanCheckbox.state = .off
+
+        let lanHint = NSTextField(labelWithString: l.t("仅在可信网络中使用", "Use on trusted networks only"))
+        lanHint.font = NSFont.systemFont(ofSize: 11)
+        lanHint.textColor = .secondaryLabelColor
+
+        let lanGroup = NSStackView(views: [lanCheckbox, lanHint])
+        lanGroup.orientation = .vertical
+        lanGroup.alignment = .leading
+        lanGroup.spacing = 4
+
+        for field in [targetField, passField, rootsField] {
+            field.translatesAutoresizingMaskIntoConstraints = false
+            field.widthAnchor.constraint(equalToConstant: 340).isActive = true
+            stack.addArrangedSubview(field)
+        }
+        stack.addArrangedSubview(lanGroup)
         alert.accessoryView = stack
 
         let primaryTitle = (pendingPrompt != nil || pendingAction != nil)
-            ? l.t("一键部署并执行", "Deploy & Run")
-            : l.t("一键部署并连接", "Deploy & Connect")
+            ? l.t("部署并执行", "Deploy & Run")
+            : l.t("部署并连接", "Deploy & Connect")
         alert.addButton(withTitle: primaryTitle)
         alert.addButton(withTitle: l.t("取消", "Cancel"))
         alert.window.initialFirstResponder = defaultTarget.isEmpty ? targetField : passField
@@ -4817,6 +5758,7 @@ class AppController: NSObject, NSApplicationDelegate {
                 target: targetField.stringValue,
                 password: passField.stringValue,
                 mediaRoots: roots,
+                enableLan: lanCheckbox.state == .on,
                 pendingPrompt: pendingPrompt,
                 pendingAction: pendingAction
             )
@@ -4828,86 +5770,160 @@ class AppController: NSObject, NSApplicationDelegate {
 @MainActor
 func renderBilingualShowcase(to dir: String) {
     for lang in [AppLang.zh, AppLang.en] {
-        let store = SparkStore()
-        store.lang = lang
-        store.theme = .light
-        store.summary = .builtInDemo()
-        store.inventory = .demoInventory()
+        let demo = SparkSummary.builtInDemo()
 
-        let showcase = ZStack {
+        let runningStore: SparkStore = {
+            let st = SparkStore()
+            st.lang = lang
+            st.theme = .light
+            st.useDemoMode = true
+            st.summary = SparkSummary(
+                version: demo.version, device_name: demo.device_name, demo_mode: true,
+                collector_mode: "demo", runtime_mode: "demo", collector_online: true, collector_error: nil,
+                ssh_target: nil, execution_enabled: true, capabilities: nil,
+                node_state: "running",
+                headline_zh: "在 D:\\Media 里找「海边日落」，已找到 2 个",
+                headline_en: "Found 2 clips for \"beach sunset\" in D:\\Media",
+                sample_interval_sec: 30, sampled_at: "14:46",
+                current: demo.current, peaks: demo.peaks, waveform: demo.waveform,
+                primary_task: nil, running_task_count: 1,
+                pending_access_count: 0, pending_access: [], active_access: [],
+                virtual_desktop: demo.virtual_desktop, inference: demo.inference,
+                self_check: demo.self_check, model_pull: nil, model_org: nil, stress_state: nil,
+                memory: demo.memory, chat_history: [],
+                external_processes: []
+            )
+            return st
+        }()
+
+        let offlineStore: SparkStore = {
+            let st = SparkStore()
+            st.lang = lang
+            st.theme = .light
+            st.useDemoMode = false
+            st.connected = false
+            st.summary = .offlinePlaceholder(
+                zh: "连不上 192.168.x.x:7860，上次在线 14:02",
+                en: "Cannot reach 192.168.x.x:7860, last seen 14:02"
+            )
+            return st
+        }()
+
+        let consoleTasks: [ManagedTask] = [
+            ManagedTask(
+                id: "showcase_disk",
+                type: "shell_exec",
+                title_zh: "查看 RTX 磁盘空间",
+                title_en: "Check RTX disk space",
+                status: "completed",
+                parser_tier: "rule_template",
+                command_plan: CommandPlan(
+                    natural_language: "查看 RTX 磁盘空间",
+                    parser_tier: "rule_template",
+                    intermediate_command: "Get-PSDrive -PSProvider FileSystem",
+                    risk_level: "read_only",
+                    channel: "local_windows",
+                    execution: CommandExecution(status: "completed", exit_code: 0, duration_ms: 120, artifact_url: nil, output: "C: 182 GB free / D: 640 GB free")
+                ),
+                step_index: 1,
+                step_total: 1,
+                step_label_zh: "C 盘可用 182 GB，D 盘可用 640 GB。",
+                step_label_en: "C: 182 GB free, D: 640 GB free.",
+                reply: nil, reply_partial: nil, reply_model: nil, results: nil
+            ),
+            ManagedTask(
+                id: "showcase_desktop",
+                type: "desktop_screenshot",
+                title_zh: "截一张 RTX 桌面",
+                title_en: "Capture RTX desktop",
+                status: "blocked",
+                parser_tier: "rule_template",
+                command_plan: nil,
+                step_index: 1,
+                step_total: 1,
+                step_label_zh: "Windows 用户会话已锁屏，当前无法截取桌面画面。",
+                step_label_en: "Windows user session is locked; desktop capture is unavailable.",
+                reply: nil, reply_partial: nil, reply_model: nil, results: nil
+            ),
+        ]
+
+        let consoleStore: SparkStore = {
+            let st = SparkStore()
+            st.lang = lang
+            st.theme = .light
+            st.useDemoMode = true
+            st.activeTab = 0
+            st.inventory = .demoInventory()
+            let chat: [ChatMessageItem] = lang == .zh
+                ? [
+                    ChatMessageItem(id: "sc_u1", role: "user", content: "现在显存和温度怎么样，适合跑哪个模型？", model_name: nil, ttft_ms: nil, tokens_per_sec: nil, attachments: [], created_at: "14:45", route_trace: nil),
+                    ChatMessageItem(id: "sc_a1", role: "assistant", content: "当前显存 14.2/48 GB、温度 72°C，负载正常。日常对话和看图可以直接用 qwen4:14b。", model_name: "qwen4:14b-q4_K_M", ttft_ms: 184, tokens_per_sec: 68.4, attachments: [], created_at: "14:45", route_trace: nil),
+                ]
+                : [
+                    ChatMessageItem(id: "sc_u1", role: "user", content: "How are VRAM and temperature looking? Which model fits?", model_name: nil, ttft_ms: nil, tokens_per_sec: nil, attachments: [], created_at: "14:45", route_trace: nil),
+                    ChatMessageItem(id: "sc_a1", role: "assistant", content: "VRAM is 14.2/48 GB at 72°C under load. Use qwen4:14b for daily chat and vision tasks.", model_name: "qwen4:14b-q4_K_M", ttft_ms: 184, tokens_per_sec: 68.4, attachments: [], created_at: "14:45", route_trace: nil),
+                ]
+            st.summary = SparkSummary(
+                version: demo.version, device_name: demo.device_name, demo_mode: true,
+                collector_mode: "demo", runtime_mode: "demo", collector_online: true, collector_error: nil,
+                ssh_target: nil, execution_enabled: true,
+                capabilities: [
+                    "desktop_screenshot": CapabilityItem(
+                        available: false,
+                        via: "local_windows",
+                        reason_zh: "Windows 用户会话已锁屏，当前无法截取桌面画面。",
+                        reason_en: "Windows user session is locked; desktop capture is unavailable."
+                    )
+                ],
+                node_state: "running", headline_zh: demo.headline_zh, headline_en: demo.headline_en,
+                sample_interval_sec: 30, sampled_at: "14:46",
+                current: CurrentSample(hhmm: "14:46", power_w: 118.0, temp_c: 72, gpu_util: 96, vram_used_gb: 14.2, vram_total_gb: 48, is_peak: true),
+                peaks: demo.peaks, waveform: demo.waveform,
+                primary_task: consoleTasks.first, running_task_count: 0,
+                pending_access_count: 0, pending_access: [], active_access: [],
+                virtual_desktop: demo.virtual_desktop, inference: demo.inference,
+                self_check: demo.self_check, model_pull: nil, model_org: nil,
+                stress_state: StressState(active: true, phase: "verified", mode: "dual", target_name: "CPU+GPU", started_at: "14:40", max_temp_c: 88.0, verify_note_zh: nil, verify_note_en: nil, last_error: nil),
+                memory: demo.memory, chat_history: chat,
+                external_processes: []
+            )
+            return st
+        }()
+
+        let showcase = HStack(alignment: .top, spacing: Space.s5) {
+            VStack(alignment: .leading, spacing: Space.s5) {
+                ExpandedWidgetView(store: runningStore, useLiveBlur: false, onOpenDetail: {}, onMenu: {})
+                ExpandedWidgetView(store: offlineStore, useLiveBlur: false, onOpenDetail: {}, onMenu: {})
+            }
+            DetailDrawerView(
+                store: consoleStore,
+                useLiveBlur: false,
+                showcase: true,
+                showcaseTasks: consoleTasks,
+                onClose: {},
+                onMenu: {}
+            )
+        }
+        .padding(Space.s6)
+        .background(
             LinearGradient(
                 colors: [Color(hex: 0xE2E8F0), Color(hex: 0xEDF2F7), Color(hex: 0xF8FAFC), Color(hex: 0xE0F2FE)],
                 startPoint: .topLeading, endPoint: .bottomTrailing
             )
             .overlay(
                 RadialGradient(
-                    colors: [Color(hex: 0x38BDF8).opacity(0.18), .clear],
+                    colors: [Color(hex: 0x0A84FF).opacity(0.10), .clear],
                     center: UnitPoint(x: 0.78, y: 0.85), startRadius: 20, endRadius: 540
                 )
             )
-
-            HStack(alignment: .top, spacing: Space.s5) {
-                VStack(alignment: .leading, spacing: Space.s5) {
-                    HStack(spacing: Space.s5) {
-                        let runStore: SparkStore = {
-                            let st = SparkStore()
-                            st.lang = lang
-                            st.theme = .light
-                            let demo = SparkSummary.builtInDemo()
-                            st.summary = SparkSummary(
-                                version: demo.version, device_name: demo.device_name, demo_mode: true,
-                                collector_mode: "demo", collector_online: true, collector_error: nil,
-                                ssh_target: nil, execution_enabled: true,
-                                node_state: "running", headline_zh: "定位本地视频片段", headline_en: "Locate local video clips",
-                                sample_interval_sec: 30, sampled_at: "14:46",
-                                current: demo.current, peaks: demo.peaks, waveform: demo.waveform,
-                                primary_task: demo.primary_task, running_task_count: 1,
-                                pending_access_count: 0, pending_access: [], active_access: [],
-                                virtual_desktop: demo.virtual_desktop, inference: demo.inference,
-                                self_check: demo.self_check, model_pull: nil, model_org: nil, stress_state: demo.stress_state,
-                                memory: demo.memory, chat_history: demo.chat_history,
-                                external_processes: demo.external_processes
-                            )
-                            return st
-                        }()
-                        CompactWidgetView(store: runStore, useLiveBlur: false, onOpenDetail: {}, onMenu: {})
-                        let idleStore: SparkStore = {
-                            let st = SparkStore()
-                            st.lang = lang
-                            st.theme = .light
-                            let demo = SparkSummary.builtInDemo()
-                            st.summary = SparkSummary(
-                                version: demo.version, device_name: demo.device_name, demo_mode: true,
-                                collector_mode: "demo", collector_online: true, collector_error: nil,
-                                ssh_target: nil, execution_enabled: true,
-                                node_state: "idle", headline_zh: "空闲待命", headline_en: "Idle & ready",
-                                sample_interval_sec: 30, sampled_at: "14:46",
-                                current: CurrentSample(hhmm: "14:46", power_w: 1.1, temp_c: 29, gpu_util: 1, vram_used_gb: 0.9, vram_total_gb: 48, is_peak: false),
-                                peaks: demo.peaks, waveform: demo.waveform, primary_task: nil,
-                                running_task_count: 0, pending_access_count: 0, pending_access: [], active_access: [],
-                                virtual_desktop: demo.virtual_desktop, inference: demo.inference,
-                                self_check: demo.self_check, model_pull: nil, model_org: nil, stress_state: demo.stress_state,
-                                memory: demo.memory, chat_history: [],
-                                external_processes: demo.external_processes
-                            )
-                            return st
-                        }()
-                        CompactWidgetView(store: idleStore, useLiveBlur: false, onOpenDetail: {}, onMenu: {})
-                    }
-                    ExpandedWidgetView(store: store, useLiveBlur: false, onOpenDetail: {}, onMenu: {})
-                }
-                DetailDrawerView(store: store, useLiveBlur: false, onClose: {})
-            }
-            .padding(Space.s6)
-        }
-        .frame(width: 908, height: 468)
+        )
 
         let renderer = ImageRenderer(content: showcase)
         renderer.scale = 2.0
         guard let cg = renderer.cgImage else { exit(1) }
         let rep = NSBitmapImageRep(cgImage: cg)
         let data = rep.representation(using: .png, properties: [:])!
-        let out = "\(dir)/rtx-spark-liquid-glass-\(lang.rawValue).png"
+        let out = "\(dir)/rtx-spark-v2-\(lang.rawValue).png"
         try! data.write(to: URL(fileURLWithPath: out))
         print("Rendered \(out) (\(cg.width)x\(cg.height))")
     }

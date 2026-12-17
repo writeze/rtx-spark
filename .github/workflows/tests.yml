@@ -1,0 +1,43 @@
+name: Tests
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        python: ['3.9', '3.12']
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python tests/test_desktop_win.py
+      - run: python tests/test_honesty.py
+      - run: python tests/test_ssh_channel.py
+      - run: python tests/test_daemon.py
+      - name: Parse the installer without running it
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $errors = $null
+          $path = (Resolve-Path scripts/install_windows_rtx.ps1).Path
+          [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors)
+          if ($errors) { throw ($errors -join [Environment]::NewLine) }
+      - name: Windows diagnostics
+        if: runner.os == 'Windows' && matrix.python == '3.12'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          python daemon/spark_daemon.py --doctor
+          $code = $LASTEXITCODE
+          if ($code -eq 3) { Write-Warning 'Doctor completed with failed checks on the hosted runner.' }
+          elseif ($code -ne 0) { throw "Doctor failed to run (exit $code)" }
+          exit 0

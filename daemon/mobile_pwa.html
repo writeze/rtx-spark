@@ -4,180 +4,368 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="RTX Spark" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="apple-touch-icon" href="/icon.png" />
   <title>RTX Spark</title>
   <style>
     :root {
-      /* DESIGN.md 4px Gestalt Token Scale */
+      /* 4px Gestalt spacing & concentric radii (32 / 12 / 8 / 4) */
       --s1: 4px;
       --s2: 8px;
       --s3: 12px;
       --s4: 16px;
       --s5: 20px;
       --s6: 24px;
-      --r-seg: 4px;
-      --r-chip: 8px;
+      --s7: 28px;
+      --s8: 32px;
+      --s10: 40px;
+
+      --r-bar: 4px;
+      --r-btn: 8px;
       --r-slot: 12px;
-      --r-widget: 28px;
-      --primary: #5AC8FA;
-      --warning: #FBBF24;
-      --error: #F87171;
-      --ink: rgba(255, 255, 255, 0.94);
-      --body: rgba(255, 255, 255, 0.82);
-      --muted: rgba(255, 255, 255, 0.62);
+      --r-outer: 32px;
+
+      --bg: #eef1f5;
+      --glass: rgba(255, 255, 255, 0.84);
+      --card: rgba(0, 0, 0, 0.04);
+      --line: rgba(0, 0, 0, 0.08);
+      --t1: #1d1d1f;
+      --t2: #6e6e73;
+      --t3: #a1a1a6;
+      --blue: #0a84ff;
+      --orange: #ff9f0a;
+      --red: #ff453a;
+      --green: #248a3d;
     }
-    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f131a;
+        --glass: rgba(24, 28, 38, 0.84);
+        --card: rgba(255, 255, 255, 0.06);
+        --line: rgba(255, 255, 255, 0.12);
+        --t1: rgba(255, 255, 255, 0.95);
+        --t2: rgba(255, 255, 255, 0.62);
+        --t3: rgba(255, 255, 255, 0.42);
+        --green: #30d158;
+      }
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
     body {
-      margin: 0;
       min-height: 100dvh;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
-      color: var(--ink);
-      background:
-        radial-gradient(circle at 76% 86%, rgba(210, 122, 84, 0.42), transparent 56%),
-        linear-gradient(145deg, #24304A 0%, #3E3C50 48%, #7E4A3B 100%);
-      padding: calc(env(safe-area-inset-top) + var(--s5)) var(--s5) calc(env(safe-area-inset-bottom) + var(--s6));
+      font: 13px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+      color: var(--t1);
+      background: radial-gradient(960px 480px at 20% 0%, rgba(10, 132, 255, 0.08), transparent 60%), var(--bg);
+      padding: calc(env(safe-area-inset-top) + var(--s4)) var(--s4) calc(env(safe-area-inset-bottom) + var(--s6));
       display: flex;
       justify-content: center;
+      -webkit-font-smoothing: antialiased;
     }
+
     .shell {
       width: 100%;
       max-width: 420px;
       display: flex;
       flex-direction: column;
-      gap: var(--s5);
+      gap: var(--s4);
     }
+
     .topbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
       padding: 0 var(--s1);
     }
+
     .brand {
       display: flex;
       align-items: center;
       gap: var(--s2);
       font-weight: 600;
-      font-size: 16px;
+      font-size: 15px;
     }
+
     .brand img {
       width: 28px;
       height: 28px;
-      border-radius: 7px;
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+      border-radius: var(--r-btn);
     }
+
     .lang-btn {
-      background: rgba(255, 255, 255, 0.14);
-      border: 1px solid rgba(255, 255, 255, 0.26);
-      color: var(--ink);
-      border-radius: 9999px;
-      height: 28px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      color: var(--t2);
+      border-radius: var(--r-btn);
+      height: var(--s7);
       padding: 0 var(--s3);
-      font-size: 12px;
+      font-size: 11px;
       font-weight: 500;
       cursor: pointer;
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
     }
-    /* True Ultra-Clear Liquid Glass Surface */
-    .glass-card {
-      position: relative;
-      border-radius: var(--r-widget);
-      padding: var(--s4);
-      background: linear-gradient(145deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.04) 55%, rgba(255, 255, 255, 0.08) 100%);
-      backdrop-filter: blur(22px) saturate(210%) brightness(1.06);
-      -webkit-backdrop-filter: blur(22px) saturate(210%) brightness(1.06);
-      border: 1px solid rgba(255, 255, 255, 0.36);
-      box-shadow:
-        inset 0 1px 1px rgba(255, 255, 255, 0.62),
-        inset 0 -1px 0 rgba(255, 255, 255, 0.14),
-        0 10px 28px rgba(0, 0, 0, 0.18);
+
+    /* Outer frame R=32, padding=20 -> nested slot R=12 */
+    .panel {
+      background: var(--glass);
+      backdrop-filter: blur(28px);
+      -webkit-backdrop-filter: blur(28px);
+      border: 1px solid var(--line);
+      box-shadow: 0 16px 40px rgba(20, 30, 50, 0.10);
+      border-radius: var(--r-outer);
+      padding: var(--s5);
       display: flex;
       flex-direction: column;
-      gap: var(--s4);
+      gap: var(--s3);
     }
-    .row { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
-    .hero-block { display: flex; flex-direction: column; gap: var(--s1); }
-    .hero-num {
+
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--s2);
+    }
+
+    .title { font-size: 15px; font-weight: 600; }
+    .body-text { font-size: 13px; color: var(--t1); }
+    .cap { font-size: 11px; color: var(--t2); }
+    .muted { color: var(--t2); }
+
+    .num {
       font-family: "SF Pro Rounded", -apple-system, sans-serif;
-      font-size: 44px;
-      font-weight: 300;
-      line-height: 1.08;
       font-variant-numeric: tabular-nums;
-      letter-spacing: -0.02em;
     }
-    .unit { font-size: 16px; color: var(--muted); margin-left: var(--s1); }
-    .pill {
+
+    .status {
       display: inline-flex;
       align-items: center;
       gap: var(--s1);
-      height: 24px;
-      padding: 0 var(--s2);
-      border-radius: 9999px;
       font-size: 11px;
-      font-weight: 500;
-      background: rgba(255, 255, 255, 0.14);
-      border: 1px solid rgba(255, 255, 255, 0.20);
-      color: var(--ink);
+      color: var(--t2);
     }
-    .pill.running { background: rgba(90, 200, 250, 0.22); border-color: rgba(90, 200, 250, 0.45); color: #BAE6FD; }
-    .pill.waiting { background: rgba(251, 191, 36, 0.22); border-color: rgba(251, 191, 36, 0.48); color: #FDE68A; }
-    .metrics { display: flex; gap: var(--s3); flex-wrap: wrap; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-    .metrics strong { color: var(--ink); font-weight: 500; margin-left: var(--s1); }
-    .sparkline { width: 100%; height: 40px; display: block; }
-    .segs { display: flex; gap: var(--s1); }
-    .seg { flex: 1; height: 4px; border-radius: var(--r-seg); background: rgba(255, 255, 255, 0.18); }
-    .seg.on { background: var(--primary); }
-    /* Concentric nested input slot: 28 - 16 = 12px */
+
+    .dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--t3);
+      flex-shrink: 0;
+    }
+    .dot.running { background: var(--blue); }
+    .dot.attention { background: var(--orange); }
+    .dot.standby, .dot.offline { background: var(--t3); }
+    .dot.done { background: var(--green); }
+    .dot.failed { background: var(--red); }
+
+    .hero-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: var(--s3);
+    }
+
+    .hero-big {
+      font-size: 40px;
+      font-weight: 500;
+      line-height: 40px;
+      letter-spacing: -1px;
+    }
+
+    .hero-big small {
+      font-size: 15px;
+      font-weight: 400;
+      color: var(--t3);
+      letter-spacing: 0;
+      margin-left: var(--s1);
+    }
+
+    .hero-side { text-align: right; }
+    .hero-side .temp { font-size: 20px; font-weight: 500; line-height: 24px; }
+    .hero-side .temp.alert { color: var(--red); }
+
+    .wave {
+      display: flex;
+      gap: var(--s1);
+      align-items: flex-end;
+      height: var(--s6);
+    }
+
+    .wave i {
+      flex: 1;
+      background: rgba(10, 132, 255, 0.22);
+      border-radius: var(--r-bar);
+      min-height: 4px;
+    }
+
+    .wave i.on { background: var(--blue); }
+
+    .banner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: var(--s2);
+      padding: var(--s2) var(--s3);
+      border-radius: var(--r-slot);
+      background: rgba(10, 132, 255, 0.08);
+      font-size: 13px;
+    }
+    .banner.alert { background: rgba(255, 69, 58, 0.10); color: var(--red); }
+
+    .task-card {
+      border: 1px solid var(--line);
+      border-radius: var(--r-slot);
+      padding: var(--s3);
+      display: flex;
+      flex-direction: column;
+      gap: var(--s2);
+    }
+
+    details {
+      margin-top: var(--s1);
+    }
+
+    details summary {
+      font-size: 11px;
+      color: var(--t3);
+      cursor: pointer;
+      list-style: none;
+    }
+    details summary::-webkit-details-marker { display: none; }
+
+    .mono-box {
+      margin-top: var(--s2);
+      padding: var(--s2);
+      border-radius: var(--r-btn);
+      background: var(--card);
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 11px;
+      color: var(--t2);
+      word-break: break-all;
+      white-space: pre-wrap;
+    }
+
+    /* Input bar R=12, padding 4 -> Send button R=8 (12 - 4) */
     .input-slot {
       display: flex;
       align-items: center;
       gap: var(--s2);
-      height: 40px;
-      padding: 0 var(--s2) 0 var(--s3);
+      height: var(--s10);
+      padding: var(--s1) var(--s1) var(--s1) var(--s3);
       border-radius: var(--r-slot);
-      background: rgba(255, 255, 255, 0.08);
-      border: 1px solid rgba(255, 255, 255, 0.28);
+      background: var(--card);
+      border: 1px solid var(--line);
     }
+
     .input-slot input {
       flex: 1;
       background: transparent;
       border: none;
       outline: none;
-      color: var(--ink);
+      color: var(--t1);
       font-size: 13px;
     }
-    .input-slot input::placeholder { color: var(--muted); }
-    .btn {
+
+    .input-slot input::placeholder { color: var(--t3); }
+
+    .btn-primary {
       border: none;
-      border-radius: 9999px;
-      height: 28px;
-      padding: 0 var(--s3);
-      font-size: 12px;
+      border-radius: var(--r-btn);
+      height: var(--s8);
+      padding: 0 var(--s4);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      color: #ffffff;
+      background: var(--blue);
+    }
+
+    .btn-send {
+      border: none;
+      border-radius: var(--r-btn);
+      width: var(--s8);
+      height: var(--s8);
+      font-size: 15px;
       font-weight: 600;
       cursor: pointer;
-      color: #0B1220;
-      background: var(--primary);
+      color: #ffffff;
+      background: var(--blue);
+      display: grid;
+      place-items: center;
     }
-    .btn.ghost {
-      background: rgba(255, 255, 255, 0.14);
-      color: var(--ink);
-      border: 1px solid rgba(255, 255, 255, 0.22);
+
+    .btn-text {
+      border: none;
+      background: transparent;
+      color: var(--blue);
+      height: var(--s8);
+      padding: 0 var(--s2);
+      font-size: 13px;
+      font-weight: 400;
+      cursor: pointer;
     }
-    .btn.warn { background: var(--warning); color: #1C1304; }
-    .sub { font-size: 12px; color: var(--muted); line-height: 1.45; }
-    .item {
-      padding: var(--s3);
+    .btn-text.danger { color: var(--red); }
+
+    /* Access request card: R=12, padding 8 -> inner primary button R=4 (12 - 8) */
+    .req-card {
+      border: 1px solid rgba(255, 159, 10, 0.36);
+      background: rgba(255, 159, 10, 0.08);
       border-radius: var(--r-slot);
-      background: rgba(255, 255, 255, 0.07);
-      border: 1px solid rgba(255, 255, 255, 0.22);
+      padding: var(--s2) var(--s2) var(--s2) var(--s3);
       display: flex;
       flex-direction: column;
       gap: var(--s2);
     }
-    .title { font-size: 14px; font-weight: 600; }
+    .req-card .btn-req-primary {
+      border: none;
+      border-radius: var(--r-bar);
+      height: var(--s7);
+      padding: 0 var(--s3);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      color: #ffffff;
+      background: var(--blue);
+    }
+
+    .check-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .check-item {
+      display: flex;
+      gap: var(--s3);
+      padding: var(--s2) 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .check-item:last-child { border-bottom: none; }
+    .check-mark { width: 12px; font-weight: 600; text-align: center; flex-shrink: 0; }
+    .check-mark.pass { color: var(--green); }
+    .check-mark.fail { color: var(--red); }
+    .check-mark.unknown { color: var(--t3); }
+    .check-detail { font-size: 11px; color: var(--t2); margin-top: var(--s1); }
+
+    .shot-box {
+      width: 100%;
+      min-height: 120px;
+      border-radius: var(--r-slot);
+      background: var(--card);
+      border: 1px solid var(--line);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .shot-box img {
+      display: block;
+      width: 100%;
+      max-height: 220px;
+      object-fit: contain;
+    }
   </style>
 </head>
 <body>
@@ -190,268 +378,545 @@
       <button class="lang-btn" id="langToggle" onclick="toggleLang()">EN</button>
     </header>
 
-    <!-- Primary Liquid Glass Summary Card -->
-    <section class="glass-card" id="summaryCard">
+    <!-- Summary & Quick Command Panel -->
+    <section class="panel" id="summaryCard">
       <div class="row">
-        <span class="pill" id="statePill">—</span>
-        <span class="sub" id="vdeskBadge">—</span>
+        <span class="title" id="deviceName">RTX Spark</span>
+        <span class="status"><i class="dot offline" id="stateDot"></i><span id="stateLabel">离线</span></span>
       </div>
 
-      <div class="row" style="align-items:flex-end;">
-        <div class="hero-block">
-          <div class="hero-num" id="heroMetric">—</div>
-          <div class="title" id="headline">—</div>
-        </div>
-        <div style="text-align:right;">
-          <div class="sub" id="peakTag">—</div>
+      <div class="hero-row">
+        <div class="hero-big num" id="heroVram">—<small>/ 48 GB</small></div>
+        <div class="hero-side">
+          <div class="temp num" id="heroTemp">—</div>
+          <div class="cap num" id="heroGpu">GPU —</div>
         </div>
       </div>
 
-      <svg class="sparkline" id="sparkSvg" viewBox="0 0 320 40" preserveAspectRatio="none"></svg>
+      <div class="body-text" id="headline">—</div>
 
-      <div class="metrics" id="metricsRow"></div>
+      <div id="stressBanner" class="banner" style="display:none;">
+        <span id="stressText"></span>
+        <button class="btn-text" id="stressStopBtn" onclick="stopStress()"></button>
+      </div>
 
-      <div id="taskProgressWrap" style="display:none; flex-direction:column; gap:8px;">
+      <div class="wave" id="waveBars"></div>
+
+      <div class="row">
+        <span class="cap" id="waveFootLeft"></span>
+        <span class="cap num" id="peakTag">—</span>
+      </div>
+
+      <div class="task-card" id="taskCard" style="display:none;">
         <div class="row">
-          <span class="sub" id="taskStepLabel">—</span>
-          <button class="btn ghost" id="cancelTaskBtn" onclick="cancelActiveTask()"></button>
+          <span style="font-weight:600;" id="taskTitle">—</span>
+          <span class="status"><i class="dot" id="taskDot"></i><span id="taskStatusText">—</span></span>
         </div>
-        <div class="segs" id="taskSegs"></div>
-        <div id="cmdPlanBox" class="item" style="display:none; gap:4px; padding:8px 12px;">
-          <div class="sub" style="font-size:11px;" id="cmdPlanHeader">—</div>
-          <code id="cmdPlanCode" style="font-family:ui-monospace,SFMono-Regular,monospace; font-size:11px; color:#BAE6FD; word-break:break-all;"></code>
+        <div class="body-text" id="taskResult">—</div>
+        <div class="row" id="taskActionRow" style="display:none; justify-content:flex-start;">
+          <button class="btn-text" id="cancelTaskBtn" onclick="cancelActiveTask()"></button>
         </div>
+        <details id="taskDetails" style="display:none;">
+          <summary id="taskDetailsSummary"></summary>
+          <div class="mono-box" id="taskDetailsCode"></div>
+        </details>
       </div>
 
       <form class="input-slot" onsubmit="submitPrompt(event)">
         <input id="promptInput" autocomplete="off" />
-        <button class="btn" type="submit" id="sendBtn">Go</button>
+        <button class="btn-send" type="submit" id="sendBtn" aria-label="Send">↑</button>
       </form>
     </section>
 
-    <!-- Virtual Desktop & One-Click Screenshot Card -->
-    <section class="glass-card" id="vdeskCard">
+    <!-- ToDesk Access Request Panel (ONLY visible when pending or active) -->
+    <section class="panel" id="accessCard" style="display:none;"></section>
+
+    <!-- Desktop Readiness & Screenshot Panel -->
+    <section class="panel" id="vdeskCard">
       <div class="row">
         <span class="title" id="vdeskTitle"></span>
-        <button class="btn ghost" id="shotBtn" onclick="captureDesktop()"></button>
+        <span class="cap num" id="vdeskCapturedAt"></span>
       </div>
-      <div class="sub" id="vdeskMeta">—</div>
-      <img id="shotPreview" alt="Virtual Desktop Screenshot" style="display:none; width:100%; border-radius:12px; border:1px solid rgba(255,255,255,0.20);" />
+      <div class="check-list" id="checkList"></div>
+      <div class="shot-box" id="shotBox">
+        <span class="cap" id="shotPlaceholder"></span>
+        <img id="shotPreview" alt="Desktop frame" style="display:none;" />
+      </div>
+      <div class="row" style="justify-content:flex-end;">
+        <button class="btn-text" id="refreshFrameBtn" onclick="refreshDesktopFrame()"></button>
+        <button class="btn-primary" id="checkDesktopBtn" onclick="checkDesktop()"></button>
+      </div>
     </section>
 
-    <!-- ToDesk Access Gate Card (shown when pending or active) -->
-    <section class="glass-card" id="accessCard" style="display:none;"></section>
-
-    <!-- Token / TTFT Diagnostic Card -->
-    <section class="glass-card" id="ttftCard">
+    <!-- Model Benchmark Panel -->
+    <section class="panel" id="modelCard">
       <div class="row">
-        <span class="title" id="ttftTitle"></span>
-        <button class="btn ghost" id="probeBtn" onclick="runProbe()"></button>
+        <span class="title" id="modelTitle"></span>
+        <button class="btn-primary" id="probeBtn" onclick="runProbe()"></button>
       </div>
-      <div class="sub" id="ttftDiag">—</div>
-      <div class="sub" id="ttftRec" style="opacity:0.85;">—</div>
+      <div class="cap num" id="ttftDiag">—</div>
     </section>
   </main>
 
   <script>
-    const params = new URLSearchParams(location.search);
-    const TOKEN = params.get("token") || localStorage.getItem("spark_token") || "";
-    if (params.get("token")) localStorage.setItem("spark_token", params.get("token"));
+    // Read ?token= once, persist to localStorage, and immediately strip it from the URL
+    const _params = new URLSearchParams(location.search);
+    const _urlToken = _params.get("token");
+    if (_urlToken) {
+      localStorage.setItem("spark_token", _urlToken);
+      _params.delete("token");
+      const _q = _params.toString();
+      const _cleanUrl = location.pathname + (_q ? `?${_q}` : "") + location.hash;
+      history.replaceState(null, "", _cleanUrl);
+    }
+    const TOKEN = localStorage.getItem("spark_token") || "";
 
     let lang = localStorage.getItem("spark_lang") || ((navigator.language || "").startsWith("zh") ? "zh" : "en");
     let latestSummary = null;
+    let currentShotBlobUrl = null;
+    let sseAbortController = null;
+    let sseReconnectTimer = null;
 
     const I18N = {
       zh: {
         toggle: "EN",
-        idle: "空闲待命",
         running: "运行中",
-        waiting: "等待放行",
-        peakLabel: "峰值",
-        tempLabel: "最高温度",
-        vramLabel: "显存",
-        placeholder: "交代任务或追加条件，免 SSH…",
-        send: "派发",
-        stop: "停止剩余",
-        ttftTitle: "首字延迟与显存诊断（按需）",
-        probe: "首字检测",
-        probing: "检测中…",
+        standby: "待命",
+        attention: "需处理",
+        offline: "离线",
+        lastHour: "最近 1 小时",
+        peakPrefix: "高点",
+        placeholder: "问点什么，或让 RTX 做件事",
+        stop: "停止",
+        details: "详情 ›",
+        taskRunning: "进行中",
+        taskDone: "已完成",
+        taskFailed: "失败",
+        taskBlocked: "做不到",
+        taskStopped: "已停止",
+        stressStarting: "正在压测 · 正在确认负载",
+        stressVerified: "正在压测 · 已确认 GPU 负载",
+        stressRunning: "正在压测",
+        vdeskTitle: "桌面",
+        refreshFrame: "刷新画面",
+        refreshing: "刷新中…",
+        checkDesktop: "检查桌面",
+        checking: "检查中…",
+        noFrame: "尚未获取画面",
+        frameAt: "画面获取于",
+        serviceOnline: "RTX 服务在线",
+        serviceOffline: "RTX 服务离线",
+        demoDesktop: "演示模式（未连接真实桌面）",
+        desktopUnverified: "尚未验证桌面画面",
+        desktopUnavailable: "当前模式无法访问桌面",
+        permNote: "管理员窗口（例如图吧工具箱）无法点击",
         approve30: "放行 30 分钟",
         reject: "拒绝",
-        revoke: "立即收回",
-        vdeskReady: "虚拟屏就绪",
-        vdeskRemote: "ToDesk 远控中",
-        vdeskTitle: "无屏虚拟桌面 · 一键截屏",
-        capture: "截屏回传",
-        capturing: "截屏中…",
-        cmdPipeline: "自然语言 → 中间 SSH 命令 → 执行",
-        accessTitle: "远程放行审批",
+        revoke: "收回",
+        reqText: "请求通过",
+        reqSuffix: "接入",
+        approved: "请求已批准",
+        svcRunning: "服务运行中",
+        svcStopped: "服务未启动",
+        svcUnknown: "服务状态未知",
+        connActive: "已连接",
+        connUnknown: "连接状态未知",
+        modelTitle: "模型测速",
+        probe: "测速",
+        probing: "测速中…",
+        offlineHint: "连不上服务",
+        noDemoFill: "不会用演示数据填充",
       },
       en: {
         toggle: "中文",
-        idle: "Idle",
         running: "Running",
-        waiting: "Needs Approval",
-        peakLabel: "Peak",
-        tempLabel: "Peak Temp",
-        vramLabel: "VRAM",
-        placeholder: "Dispatch task or refine, no SSH…",
-        send: "Send",
+        standby: "Standby",
+        attention: "Attention",
+        offline: "Offline",
+        lastHour: "Last 1 hour",
+        peakPrefix: "Peak",
+        placeholder: "Ask something, or give RTX a task",
         stop: "Stop",
-        ttftTitle: "TTFT & VRAM Diagnostics (On-Demand)",
-        probe: "Probe TTFT",
-        probing: "Probing…",
+        details: "Details ›",
+        taskRunning: "Running",
+        taskDone: "Done",
+        taskFailed: "Failed",
+        taskBlocked: "Unavailable",
+        taskStopped: "Stopped",
+        stressStarting: "Stress test · verifying GPU load",
+        stressVerified: "Stress test · GPU load verified",
+        stressRunning: "Stress test active",
+        vdeskTitle: "Desktop",
+        refreshFrame: "Refresh",
+        refreshing: "Refreshing…",
+        checkDesktop: "Check Desktop",
+        checking: "Checking…",
+        noFrame: "No frame yet",
+        frameAt: "Captured at",
+        serviceOnline: "RTX service online",
+        serviceOffline: "RTX service offline",
+        demoDesktop: "Demo mode (no live desktop)",
+        desktopUnverified: "Desktop capture not yet verified",
+        desktopUnavailable: "Desktop unavailable in current mode",
+        permNote: "Elevated admin windows cannot be clicked",
         approve30: "Approve 30m",
         reject: "Reject",
-        revoke: "Revoke Now",
-        vdeskReady: "Virtual Display Ready",
-        vdeskRemote: "ToDesk Active",
-        vdeskTitle: "Virtual Desktop · Screenshot",
-        capture: "Capture Desktop",
-        capturing: "Capturing…",
-        cmdPipeline: "Natural Language → Intermediate SSH → Exec",
-        accessTitle: "Remote Access Gate",
+        revoke: "Revoke",
+        reqText: "requests",
+        reqSuffix: "access",
+        approved: "Request approved",
+        svcRunning: "Service running",
+        svcStopped: "Service not started",
+        svcUnknown: "Service unknown",
+        connActive: "Connected",
+        connUnknown: "Connection unknown",
+        modelTitle: "Model Benchmark",
+        probe: "Benchmark",
+        probing: "Testing…",
+        offlineHint: "Cannot reach daemon",
+        noDemoFill: "No fake demo data",
       },
     };
 
-    function t(k) { return I18N[lang][k]; }
+    function t(k) { return I18N[lang][k] || k; }
+
+    function authHeaders(extra = {}) {
+      const h = { ...extra };
+      if (TOKEN) h["Authorization"] = `Bearer ${TOKEN}`;
+      return h;
+    }
+
+    function escapeHtml(s) {
+      return String(s == null ? "" : s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
 
     function toggleLang() {
       lang = lang === "zh" ? "en" : "zh";
       localStorage.setItem("spark_lang", lang);
       if (latestSummary) render(latestSummary);
+      else renderOffline();
     }
 
     async function api(path, method = "GET", body = null) {
-      const headers = {};
-      if (TOKEN) headers["Authorization"] = `Bearer ${TOKEN}`;
-      if (body) headers["Content-Type"] = "application/json";
-      const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
-      return res.json();
+      const headers = authHeaders(body ? { "Content-Type": "application/json" } : {});
+      const res = await fetch(path, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      if (!res.ok) {
+        let payload = null;
+        try { payload = await res.json(); } catch (_) {}
+        return { _httpStatus: res.status, _ok: false, ...(payload || {}) };
+      }
+      const data = await res.json();
+      return { _httpStatus: res.status, _ok: true, ...data };
     }
 
-    function drawWaveform(wf) {
-      const svg = document.getElementById("sparkSvg");
-      if (!wf || wf.length < 2) { svg.innerHTML = ""; return; }
-      const vals = wf.map(p => p.power_w || 0);
-      const maxV = Math.max(120, ...vals) * 1.08;
-      let html = "";
-      for (let i = 1; i < wf.length; i++) {
-        const x1 = ((i - 1) / (wf.length - 1)) * 320;
-        const y1 = 36 - ((vals[i - 1] / maxV) * 32);
-        const x2 = (i / (wf.length - 1)) * 320;
-        const y2 = 36 - ((vals[i] / maxV) * 32);
-        const isPeak = wf[i].is_peak || wf[i - 1].is_peak;
-        const stroke = isPeak ? "#5AC8FA" : "rgba(255,255,255,0.28)";
-        const width = isPeak ? 2.4 : 1.4;
-        html += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${stroke}" stroke-width="${width}" stroke-linecap="round"/>`;
+    async function fetchAuthImage(url) {
+      const res = await fetch(url, { headers: authHeaders() });
+      if (!res.ok) return { ok: false, status: res.status };
+      const ctype = (res.headers.get("Content-Type") || "").toLowerCase();
+      if (!ctype.startsWith("image/")) return { ok: false, status: res.status };
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const imgEl = document.getElementById("shotPreview");
+      const phEl = document.getElementById("shotPlaceholder");
+      if (currentShotBlobUrl) URL.revokeObjectURL(currentShotBlobUrl);
+      currentShotBlobUrl = blobUrl;
+      imgEl.src = blobUrl;
+      imgEl.style.display = "block";
+      phEl.style.display = "none";
+      const capturedAt = res.headers.get("X-Captured-At");
+      if (capturedAt) {
+        const dt = new Date(capturedAt);
+        if (!Number.isNaN(dt.getTime())) {
+          document.getElementById("vdeskCapturedAt").textContent = `${t("frameAt")} ${dt.toTimeString().slice(0, 8)}`;
+        }
       }
-      svg.innerHTML = html;
+      return { ok: true };
+    }
+
+    function computeDisplayState(s) {
+      if (!s || (!s.demo_mode && (s.collector_online === false || s.node_state === "offline"))) {
+        return "offline";
+      }
+      const tempAlert = s.current && s.current.temp_c != null && s.current.temp_c >= 85;
+      const taskFailed = s.primary_task && s.primary_task.status === "failed";
+      const stressFailed = s.stress_state && s.stress_state.phase === "failed";
+      const hasPending = (s.pending_access_count || 0) > 0;
+      if (hasPending || taskFailed || stressFailed || tempAlert) {
+        return "attention";
+      }
+      const busy = s.node_state === "running"
+        || (s.primary_task && s.primary_task.status === "running")
+        || (s.stress_state && s.stress_state.active === true)
+        || (s.model_pull && s.model_pull.running === true)
+        || (s.current && s.current.gpu_util != null && s.current.gpu_util >= 35);
+      return busy ? "running" : "standby";
+    }
+
+    function renderWaveBars(wf) {
+      const wrap = document.getElementById("waveBars");
+      const bars = (wf || []).slice(-16);
+      if (bars.length === 0) {
+        wrap.innerHTML = "";
+        return;
+      }
+      const vals = bars.map(p => p.power_w || 0);
+      const maxV = Math.max(140, ...vals);
+      wrap.innerHTML = bars.map(p => {
+        const h = Math.max(16, Math.min(100, Math.round(((p.power_w || 0) / maxV) * 100)));
+        return `<i class="${p.is_peak ? "on" : ""}" style="height:${h}%"></i>`;
+      }).join("");
+    }
+
+    function renderChecklist(s, offline) {
+      const list = document.getElementById("checkList");
+      const rows = [];
+      if (offline) {
+        rows.push({ status: "fail", title: t("serviceOffline"), detail: (s && (lang === "zh" ? s.headline_zh : s.headline_en)) || t("offlineHint") });
+      } else if (s.demo_mode || s.runtime_mode === "demo") {
+        rows.push({ status: "unknown", title: t("demoDesktop"), detail: "" });
+      } else {
+        rows.push({ status: "pass", title: t("serviceOnline"), detail: "" });
+        const vd = s.virtual_desktop || {};
+        const checks = vd.checks || {};
+        const keys = ["interactive_session", "input_desktop", "dpi", "display", "capture", "input_permission"];
+        const hasChecks = keys.some(k => checks[k]);
+        if (hasChecks) {
+          for (const k of keys) {
+            if (!checks[k]) continue;
+            const item = checks[k];
+            const st = item.status || "unknown";
+            let title = (lang === "zh" ? item.message_zh : (item.message_en || item.message_zh)) || k;
+            let detail = "";
+            if (st === "pass" && k === "display" && vd.resolution) {
+              title = `${title} (${vd.resolution})`;
+            } else if (st === "fail") {
+              detail = title;
+            } else if (k === "input_permission" && st === "unknown") {
+              detail = t("permNote");
+            }
+            rows.push({ status: st, title, detail });
+          }
+        } else if (s.capabilities && s.capabilities.virtual_desktop && s.capabilities.virtual_desktop.available === false) {
+          const cap = s.capabilities.virtual_desktop;
+          rows.push({
+            status: "fail",
+            title: t("desktopUnavailable"),
+            detail: lang === "zh" ? (cap.reason_zh || "") : (cap.reason_en || cap.reason_zh || ""),
+          });
+        } else if (vd.capture_ready === true) {
+          rows.push({ status: "pass", title: `${t("vdeskTitle")} (${vd.resolution || ""})`, detail: "" });
+        } else {
+          rows.push({ status: "unknown", title: t("desktopUnverified"), detail: vd.message_zh || "" });
+        }
+      }
+      list.innerHTML = rows.map(r => {
+        const mark = r.status === "pass" ? "✓" : (r.status === "fail" ? "✗" : "○");
+        const detailHtml = r.detail && r.detail !== r.title ? `<div class="check-detail">${escapeHtml(r.detail)}</div>` : "";
+        return `<div class="check-item"><span class="check-mark ${r.status}">${mark}</span><div><div>${escapeHtml(r.title)}</div>${detailHtml}</div></div>`;
+      }).join("");
+    }
+
+    function renderOffline(reason) {
+      document.getElementById("langToggle").textContent = t("toggle");
+      document.getElementById("promptInput").placeholder = t("placeholder");
+      document.getElementById("vdeskTitle").textContent = t("vdeskTitle");
+      document.getElementById("refreshFrameBtn").textContent = t("refreshFrame");
+      document.getElementById("checkDesktopBtn").textContent = t("checkDesktop");
+      document.getElementById("modelTitle").textContent = t("modelTitle");
+      document.getElementById("probeBtn").textContent = t("probe");
+      document.getElementById("shotPlaceholder").textContent = t("noFrame");
+
+      document.getElementById("stateDot").className = "dot offline";
+      document.getElementById("stateLabel").textContent = t("offline");
+      document.getElementById("heroVram").innerHTML = `—<small>/ 48 GB</small>`;
+      const tempEl = document.getElementById("heroTemp");
+      tempEl.textContent = "—";
+      tempEl.className = "temp num";
+      document.getElementById("heroGpu").textContent = "GPU —";
+      document.getElementById("headline").textContent = reason || t("offlineHint");
+      document.getElementById("waveBars").innerHTML = "";
+      document.getElementById("waveFootLeft").textContent = t("noDemoFill");
+      document.getElementById("peakTag").textContent = "";
+      document.getElementById("stressBanner").style.display = "none";
+      document.getElementById("taskCard").style.display = "none";
+      document.getElementById("accessCard").style.display = "none";
+      renderChecklist(null, true);
     }
 
     function render(s) {
       latestSummary = s;
       document.getElementById("langToggle").textContent = t("toggle");
       document.getElementById("promptInput").placeholder = t("placeholder");
-      document.getElementById("sendBtn").textContent = t("send");
       document.getElementById("cancelTaskBtn").textContent = t("stop");
-      document.getElementById("ttftTitle").textContent = t("ttftTitle");
-      document.getElementById("probeBtn").textContent = t("probe");
+      document.getElementById("stressStopBtn").textContent = t("stop");
       document.getElementById("vdeskTitle").textContent = t("vdeskTitle");
-      document.getElementById("shotBtn").textContent = t("capture");
+      document.getElementById("refreshFrameBtn").textContent = t("refreshFrame");
+      document.getElementById("checkDesktopBtn").textContent = t("checkDesktop");
+      document.getElementById("modelTitle").textContent = t("modelTitle");
+      document.getElementById("probeBtn").textContent = t("probe");
+      document.getElementById("shotPlaceholder").textContent = t("noFrame");
+      document.getElementById("deviceName").textContent = s.device_name || "RTX Spark";
 
-      const pill = document.getElementById("statePill");
-      pill.className = "pill " + (s.node_state || "idle");
-      pill.textContent = t(s.node_state === "waiting" ? "waiting" : s.node_state === "running" ? "running" : "idle");
-
-      const vd = s.virtual_desktop || {};
-      document.getElementById("vdeskBadge").textContent = vd.remote_control_active ? t("vdeskRemote") : `${t("vdeskReady")} · ${vd.resolution || ""}`;
-      document.getElementById("vdeskMeta").textContent = `${vd.driver || "VDD"} · ${vd.resolution || "1920x1080"}`;
-      const shotImg = document.getElementById("shotPreview");
-      if (vd.latest_screenshot && vd.latest_screenshot.url) {
-        const suffix = TOKEN ? `?token=${encodeURIComponent(TOKEN)}` : "";
-        shotImg.src = vd.latest_screenshot.url + suffix;
-        shotImg.style.display = "block";
-      }
-
-      const pt = s.primary_task;
-      if (s.pending_access_count > 0) {
-        document.getElementById("heroMetric").innerHTML = `${s.pending_access_count}<span class="unit">${lang === "zh" ? "项" : "req"}</span>`;
-      } else if (pt && pt.status === "running") {
-        document.getElementById("heroMetric").textContent = `${pt.step_index}/${pt.step_total}`;
-      } else {
-        const pw = s.current && s.current.power_w != null ? Math.round(s.current.power_w) : "—";
-        document.getElementById("heroMetric").innerHTML = `${pw}<span class="unit">W</span>`;
-      }
-
-      document.getElementById("headline").textContent = lang === "zh" ? s.headline_zh : s.headline_en;
-      const pk = s.peaks || {};
-      document.getElementById("peakTag").textContent = pk.power_w
-        ? `${t("peakLabel")} ${Math.round(pk.power_w)}W · ${pk.power_at || ""}`
-        : "";
-
-      drawWaveform(s.waveform || []);
+      const dispState = computeDisplayState(s);
+      const offline = dispState === "offline";
+      document.getElementById("stateDot").className = `dot ${dispState}`;
+      document.getElementById("stateLabel").textContent = t(dispState);
 
       const cur = s.current || {};
-      document.getElementById("metricsRow").innerHTML = `
-        <span>${t("peakLabel")}<strong>${pk.power_w != null ? Math.round(pk.power_w) + "W" : "—"}</strong></span>
-        <span>${t("tempLabel")}<strong>${pk.temp_c != null ? Math.round(pk.temp_c) + "°" : "—"}</strong></span>
-        <span>${t("vramLabel")}<strong>${cur.vram_used_gb != null ? cur.vram_used_gb + "G" : "—"}</strong></span>
-      `;
+      const vramTotal = cur.vram_total_gb != null ? Math.round(cur.vram_total_gb) : 48;
+      const vramUsed = !offline && cur.vram_used_gb != null ? Number(cur.vram_used_gb).toFixed(1) : "—";
+      document.getElementById("heroVram").innerHTML = `${vramUsed}<small>/ ${vramTotal} GB</small>`;
 
-      const wrap = document.getElementById("taskProgressWrap");
-      if (pt && pt.status === "running") {
-        wrap.style.display = "flex";
-        document.getElementById("taskStepLabel").textContent = lang === "zh" ? pt.step_label_zh : pt.step_label_en;
-        let segHtml = "";
-        for (let i = 0; i < pt.step_total; i++) {
-          segHtml += `<div class="seg ${i < pt.step_index ? "on" : ""}"></div>`;
-        }
-        document.getElementById("taskSegs").innerHTML = segHtml;
-        const planBox = document.getElementById("cmdPlanBox");
-        if (pt.command_plan && pt.command_plan.intermediate_command) {
-          planBox.style.display = "flex";
-          document.getElementById("cmdPlanHeader").textContent = `${t("cmdPipeline")} (${pt.command_plan.risk_level})`;
-          document.getElementById("cmdPlanCode").textContent = pt.command_plan.intermediate_command;
-        } else {
-          planBox.style.display = "none";
-        }
+      const tempEl = document.getElementById("heroTemp");
+      const tempVal = !offline && cur.temp_c != null ? Math.round(cur.temp_c) : null;
+      tempEl.textContent = tempVal != null ? `${tempVal}°` : "—";
+      tempEl.className = "temp num" + (tempVal != null && tempVal >= 85 ? " alert" : "");
+      document.getElementById("heroGpu").textContent = !offline && cur.gpu_util != null ? `GPU ${Math.round(cur.gpu_util)}%` : "GPU —";
+      document.getElementById("headline").textContent = lang === "zh" ? (s.headline_zh || "—") : (s.headline_en || "—");
+
+      // Stress banner (reads stress_state.phase)
+      const stress = s.stress_state || {};
+      const sb = document.getElementById("stressBanner");
+      if (!offline && stress.active === true) {
+        sb.style.display = "flex";
+        sb.className = "banner" + (tempVal != null && tempVal >= 85 ? " alert" : "");
+        const phaseLabel = stress.phase === "starting" ? t("stressStarting")
+          : (stress.phase === "verified" ? t("stressVerified") : t("stressRunning"));
+        const tempPart = tempVal != null ? ` · ${tempVal}°C` : "";
+        document.getElementById("stressText").textContent = `${phaseLabel}${tempPart}`;
       } else {
-        wrap.style.display = "none";
+        sb.style.display = "none";
       }
 
-      // Access gate card
+      if (offline) {
+        document.getElementById("waveBars").innerHTML = "";
+        document.getElementById("waveFootLeft").textContent = t("noDemoFill");
+        document.getElementById("peakTag").textContent = "";
+      } else {
+        renderWaveBars(s.waveform || []);
+        document.getElementById("waveFootLeft").textContent = t("lastHour");
+        const pk = s.peaks || {};
+        const pkT = pk.temp_c != null ? `${Math.round(pk.temp_c)}°` : "—";
+        const pkV = pk.vram_used_gb != null ? `${Number(pk.vram_used_gb).toFixed(1)} GB` : "—";
+        document.getElementById("peakTag").textContent = `${t("peakPrefix")} ${pkT} · ${pkV}`;
+      }
+
+      // Task Card
+      const pt = s.primary_task;
+      const taskCard = document.getElementById("taskCard");
+      if (!offline && pt) {
+        taskCard.style.display = "flex";
+        document.getElementById("taskTitle").textContent = lang === "zh" ? pt.title_zh : pt.title_en;
+        const stMap = {
+          running: ["running", t("taskRunning")],
+          completed: ["done", t("taskDone")],
+          failed: ["failed", t("taskFailed")],
+          blocked: ["attention", t("taskBlocked")],
+          cancelled: ["standby", t("taskStopped")],
+        };
+        const [dotCls, stTxt] = stMap[pt.status] || ["running", t("taskRunning")];
+        document.getElementById("taskDot").className = `dot ${dotCls}`;
+        document.getElementById("taskStatusText").textContent = stTxt;
+        document.getElementById("taskResult").textContent = lang === "zh" ? pt.step_label_zh : pt.step_label_en;
+        document.getElementById("taskActionRow").style.display = pt.status === "running" ? "flex" : "none";
+
+        const detailsEl = document.getElementById("taskDetails");
+        if (pt.command_plan && pt.command_plan.intermediate_command && pt.type !== "llm_chat") {
+          detailsEl.style.display = "block";
+          document.getElementById("taskDetailsSummary").textContent = t("details");
+          const parts = [];
+          if (pt.command_plan.channel) parts.push(`channel: ${pt.command_plan.channel}`);
+          if (pt.command_plan.execution && pt.command_plan.execution.duration_ms != null) {
+            parts.push(`${pt.command_plan.execution.duration_ms} ms`);
+          }
+          parts.push(pt.command_plan.intermediate_command);
+          if (pt.command_plan.execution && pt.command_plan.execution.output) {
+            parts.push(pt.command_plan.execution.output);
+          }
+          document.getElementById("taskDetailsCode").textContent = parts.join("\n");
+        } else {
+          detailsEl.style.display = "none";
+        }
+      } else {
+        taskCard.style.display = "none";
+      }
+
+      // Access gate card (ONLY shown when there is a pending or active request)
       const accCard = document.getElementById("accessCard");
-      const allAcc = [...(s.pending_access || []), ...(s.active_access || [])];
+      const allAcc = offline ? [] : [...(s.pending_access || []), ...(s.active_access || [])];
+      const vd = s.virtual_desktop || {};
       if (allAcc.length > 0) {
         accCard.style.display = "flex";
-        accCard.innerHTML = `<div class="title">${t("accessTitle")}</div>` + allAcc.map(r => `
-          <div class="item">
-            <div class="row">
-              <span class="title">${r.tool} · ${lang === "zh" ? r.requester : r.requester_en}</span>
-              <span class="pill ${r.status === "pending" ? "waiting" : "running"}">${r.status}</span>
+        accCard.innerHTML = allAcc.map(r => {
+          const reqName = escapeHtml(lang === "zh" ? r.requester : (r.requester_en || r.requester));
+          const toolName = escapeHtml(r.tool || "ToDesk");
+          if (r.status === "pending") {
+            return `
+              <div class="req-card">
+                <div class="body-text">${reqName} ${t("reqText")} ${toolName} ${t("reqSuffix")}</div>
+                <div class="row" style="justify-content:flex-end;">
+                  <button class="btn-text" onclick="decideAccess('${escapeHtml(r.id)}','reject')">${t("reject")}</button>
+                  <button class="btn-req-primary" onclick="decideAccess('${escapeHtml(r.id)}','approve')">${t("approve30")}</button>
+                </div>
+              </div>
+            `;
+          }
+          const svcApplied = r.service_applied != null ? r.service_applied : (vd.todesk_service_result ? vd.todesk_service_result.applied : null);
+          const svcLabel = svcApplied === true ? t("svcRunning") : (svcApplied === false ? t("svcStopped") : t("svcUnknown"));
+          const connLabel = vd.remote_control_active === true ? t("connActive") : t("connUnknown");
+          return `
+            <div class="task-card">
+              <div class="row">
+                <div>
+                  <div style="font-weight:600;">${reqName} · ${toolName} ${t("approved")}</div>
+                  <div class="cap">${svcLabel} · ${connLabel}</div>
+                </div>
+                <button class="btn-text" onclick="decideAccess('${escapeHtml(r.id)}','revoke')">${t("revoke")}</button>
+              </div>
             </div>
-            <div class="sub">${lang === "zh" ? r.reason_zh : r.reason_en}</div>
-            <div class="row" style="justify-content:flex-end;">
-              ${r.status === "pending"
-                ? `<button class="btn ghost" onclick="decideAccess('${r.id}','reject')">${t("reject")}</button>
-                   <button class="btn warn" onclick="decideAccess('${r.id}','approve')">${t("approve30")}</button>`
-                : `<button class="btn ghost" onclick="decideAccess('${r.id}','revoke')">${t("revoke")}</button>`}
-            </div>
-          </div>
-        `).join("");
+          `;
+        }).join("");
       } else {
         accCard.style.display = "none";
       }
 
+      // Desktop checklist & screenshot (authenticated fetch -> blob URL, NEVER token in URL)
+      renderChecklist(s, offline);
+      if (!offline && vd.latest_screenshot && vd.latest_screenshot.url) {
+        fetchAuthImage(vd.latest_screenshot.url);
+      }
+
+      // Model benchmark one-line summary
       const inf = s.inference || {};
-      document.getElementById("ttftDiag").textContent = lang === "zh" ? inf.diagnosis_zh : inf.diagnosis_en;
-      document.getElementById("ttftRec").textContent = lang === "zh" ? inf.recommendation_zh : inf.recommendation_en;
+      if (inf.last_ttft_ms != null) {
+        const tpsPart = inf.last_tokens_per_sec != null ? ` · ${Math.round(inf.last_tokens_per_sec)} tok/s` : "";
+        const atPart = inf.last_probe_at ? ` (${inf.last_probe_at})` : "";
+        const mPart = inf.selected_model ? `${inf.selected_model} · ` : "";
+        document.getElementById("ttftDiag").textContent = `${mPart}${lang === "zh" ? "首字" : "TTFT"} ${inf.last_ttft_ms} ms${tpsPart}${atPart}`;
+      } else {
+        document.getElementById("ttftDiag").textContent = (lang === "zh" ? inf.diagnosis_zh : inf.diagnosis_en) || "—";
+      }
     }
 
     async function refresh() {
-      const s = await api("/v1/summary");
-      render(s);
+      try {
+        const s = await api("/v1/summary");
+        if (!s._ok) {
+          renderOffline(`HTTP ${s._httpStatus}`);
+          return;
+        }
+        render(s);
+      } catch (_) {
+        renderOffline(t("offlineHint"));
+      }
     }
 
     async function submitPrompt(ev) {
@@ -475,6 +940,11 @@
       }
     }
 
+    async function stopStress() {
+      await api("/v1/tools/stop", "POST", {});
+      await refresh();
+    }
+
     async function decideAccess(id, action) {
       await api(`/v1/access/${id}/decide`, "POST", { action, ttl_minutes: 30 });
       await refresh();
@@ -487,21 +957,111 @@
       await refresh();
     }
 
-    async function captureDesktop() {
-      const btn = document.getElementById("shotBtn");
-      btn.textContent = t("capturing");
-      await api("/v1/virtual-desktop/screenshot", "POST", {});
-      await refresh();
+    async function refreshDesktopFrame() {
+      const btn = document.getElementById("refreshFrameBtn");
+      btn.textContent = t("refreshing");
+      try {
+        await fetchAuthImage("/v1/virtual-desktop/frame?w=960");
+      } finally {
+        btn.textContent = t("refreshFrame");
+      }
     }
 
-    refresh();
-    // Low-frequency calm refresh (30s) + event-driven SSE wakeup
-    setInterval(refresh, 30000);
-    const sseUrl = TOKEN ? `/v1/events?token=${encodeURIComponent(TOKEN)}` : "/v1/events";
-    const es = new EventSource(sseUrl);
-    ["peak_highlight", "task_created", "task_updated", "access_requested", "access_approved", "access_auto_approved", "access_revoked", "inference_probe"].forEach(ev => {
-      es.addEventListener(ev, () => refresh());
+    async function checkDesktop() {
+      const btn = document.getElementById("checkDesktopBtn");
+      btn.textContent = t("checking");
+      try {
+        const res = await api("/v1/virtual-desktop/prepare", "POST", {});
+        if (res && res.frame && res.frame.url) {
+          await fetchAuthImage(res.frame.url);
+        }
+        await refresh();
+      } finally {
+        btn.textContent = t("checkDesktop");
+      }
+    }
+
+    // Authenticated streaming SSE via fetch + Authorization header (no token in URL)
+    const SSE_REFRESH_EVENTS = new Set([
+      "peak_highlight",
+      "task_created",
+      "task_updated",
+      "access_requested",
+      "access_approved",
+      "access_auto_approved",
+      "access_revoked",
+      "inference_probe",
+      "stress_updated",
+      "virtual_desktop_updated",
+      "desktop_screenshot",
+    ]);
+
+    function handleSseBlock(rawBlock) {
+      let evName = "message";
+      const dataLines = [];
+      for (const line of rawBlock.split(/\r?\n/)) {
+        if (!line || line.startsWith(":")) continue;
+        if (line.startsWith("event:")) {
+          evName = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const dataStr = dataLines.join("\n");
+      if (evName === "summary") {
+        try { render(JSON.parse(dataStr)); } catch (_) {}
+      } else if (SSE_REFRESH_EVENTS.has(evName)) {
+        refresh();
+      }
+    }
+
+    async function startEventStream() {
+      if (sseAbortController) sseAbortController.abort();
+      sseAbortController = new AbortController();
+      try {
+        const res = await fetch("/v1/events", {
+          method: "GET",
+          headers: authHeaders({ Accept: "text/event-stream" }),
+          cache: "no-store",
+          signal: sseAbortController.signal,
+        });
+        if (!res.ok || !res.body) {
+          scheduleSseReconnect();
+          return;
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const blocks = buffer.split(/\r?\n\r?\n/);
+          buffer = blocks.pop() || "";
+          for (const block of blocks) {
+            if (block.trim()) handleSseBlock(block);
+          }
+        }
+      } catch (_) {
+        // Reconnect calmly after transient error
+      }
+      scheduleSseReconnect();
+    }
+
+    function scheduleSseReconnect() {
+      if (sseReconnectTimer) clearTimeout(sseReconnectTimer);
+      sseReconnectTimer = setTimeout(() => startEventStream(), 5000);
+    }
+
+    window.addEventListener("beforeunload", () => {
+      if (sseAbortController) sseAbortController.abort();
+      if (currentShotBlobUrl) URL.revokeObjectURL(currentShotBlobUrl);
     });
+
+    refresh();
+    setInterval(refresh, 30000);
+    startEventStream();
   </script>
 </body>
 </html>

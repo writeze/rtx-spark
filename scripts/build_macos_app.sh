@@ -26,7 +26,14 @@ cp "$ROOT_DIR/assets/icons/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 
 # Bundle self-contained deployment payload for first-command in-app RTX bootstrap
 mkdir -p "$RES_DIR/payload/daemon" "$RES_DIR/payload/scripts" "$RES_DIR/payload/assets/icons"
-cp "$ROOT_DIR/daemon/spark_daemon.py" "$RES_DIR/payload/daemon/"
+DAEMON_PY_MODULES=(spark_daemon.py ssh_channel.py desktop_win.py)
+for mod in "${DAEMON_PY_MODULES[@]}"; do
+  if [ -f "$ROOT_DIR/daemon/$mod" ]; then
+    cp "$ROOT_DIR/daemon/$mod" "$RES_DIR/payload/daemon/"
+  else
+    echo "[INFO] Optional daemon module not present yet, skipping: daemon/$mod"
+  fi
+done
 cp "$ROOT_DIR/daemon/mobile_pwa.html" "$RES_DIR/payload/daemon/"
 cp "$ROOT_DIR/scripts/install_windows_rtx.ps1" "$RES_DIR/payload/scripts/"
 cp "$ROOT_DIR/assets/icons/AppIcon-1024.png" "$RES_DIR/payload/assets/icons/"
@@ -56,9 +63,9 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.9.1</string>
+  <string>2.0.0</string>
   <key>CFBundleVersion</key>
-  <string>191</string>
+  <string>2.0.0</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>LSUIElement</key>

@@ -8,7 +8,11 @@
   powershell -ExecutionPolicy Bypass -File .\install_windows_rtx.ps1 -MediaRoots "D:\Media","C:\Users\$env:USERNAME\Desktop"
 #>
 param(
-  [string]$BindHost = "0.0.0.0",
+  [ValidateSet("127.0.0.1", "0.0.0.0")]
+  [string]$BindHost = "127.0.0.1",
+  [switch]$Lan,
+  [switch]$SystemControl,
+  [switch]$EmitToken,
   [int]$Port = 7860,
   [string]$Token = "",
   [int]$Interval = 30,
@@ -21,9 +25,14 @@ param(
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
+if ($Lan) { $BindHost = "0.0.0.0" }
+elseif ($BindHost -ne "127.0.0.1") { throw "Use -Lan to listen outside loopback." }
+$EnableControl = $SystemControl -and !$NoSystemControl
+Write-Output "[INFO] Scheduled tasks run with standard privileges. Controlling system services requires administrator privileges."
+
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent $ScriptDir
-$DaemonSrc = Join-Path $RepoRoot "daemon\spark_daemon.py"
+$DaemonPyModules = @("spark_daemon.py", "ssh_channel.py", "desktop_win.py")
 $PwaSrc = Join-Path $RepoRoot "daemon\mobile_pwa.html"
 $IconSrc = Join-Path $RepoRoot "assets\icons\AppIcon-1024.png"
 
@@ -42,7 +51,14 @@ function Copy-IfDifferent([string]$Src, [string]$Dst) {
   Copy-Item -Force -LiteralPath $Src -Destination $Dst
 }
 
-Copy-IfDifferent $DaemonSrc (Join-Path $DaemonDir "spark_daemon.py")
+foreach ($mod in $DaemonPyModules) {
+  $modSrc = Join-Path $RepoRoot ("daemon\" + $mod)
+  if (Test-Path -LiteralPath $modSrc) {
+    Copy-IfDifferent $modSrc (Join-Path $DaemonDir $mod)
+  } else {
+    Write-Output "[INFO] Optional daemon module not present yet, skipping: daemon\$mod"
+  }
+}
 Copy-IfDifferent $PwaSrc (Join-Path $DaemonDir "mobile_pwa.html")
 Copy-IfDifferent $IconSrc (Join-Path $IconDir "AppIcon-1024.png")
 
@@ -89,61 +105,77 @@ if (!$PyCmd) {
 
 # Generate or reuse persistent Bearer token
 $TokenFile = Join-Path $StateDir "token.txt"
+if (!(Test-Path -LiteralPath $TokenFile)) {
+  New-Item -ItemType File -Path $TokenFile | Out-Null
+}
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+function Protect-TokenFile {
+  & icacls.exe $TokenFile /inheritance:r /grant:r "*${sid}:(F)" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "Cannot restrict token file permissions." }
+  $acl = Get-Acl -LiteralPath $TokenFile
+  foreach ($ace in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ($ace.IdentityReference.Value -ne $sid) {
+      & icacls.exe $TokenFile /remove "*$($ace.IdentityReference.Value)" | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "Cannot remove previous token file grants." }
+    }
+  }
+}
+Protect-TokenFile
 if ([string]::IsNullOrWhiteSpace($Token)) {
-  if (Test-Path -LiteralPath $TokenFile) {
-    $Token = (Get-Content -Raw -LiteralPath $TokenFile).Trim()
-  } else {
-    $bytes = New-Object byte[] 24
-    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-    $Token = ([BitConverter]::ToString($bytes) -replace "-", "").ToLowerInvariant()
-    Set-Content -Path $TokenFile -Value $Token -NoNewline -Encoding ASCII
+  $Token = [IO.File]::ReadAllText($TokenFile).Trim()
+}
+if ([string]::IsNullOrWhiteSpace($Token)) {
+  $bytes = New-Object byte[] 24
+  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+  $Token = ([BitConverter]::ToString($bytes) -replace "-", "").ToLowerInvariant()
+}
+if ($Token -notmatch '\A[ -~]+\z') { throw "Use a printable ASCII token." }
+[IO.File]::WriteAllText($TokenFile, $Token, [Text.Encoding]::ASCII)
+$TokenPreview = if ($Token.Length -gt 4) { $Token.Substring(0,4) + [char]0x2026 } else { [string][char]0x2026 }
+
+if ($Lan) {
+  # Allow the local subnet only.
+  $RuleName = "RTX Spark Daemon (LAN $Port)"
+  try {
+    $existingRule = Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue
+    if ($existingRule) {
+      Remove-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue | Out-Null
+    }
+    New-NetFirewallRule `
+      -DisplayName $RuleName `
+      -Direction Inbound `
+      -Action Allow `
+      -Protocol TCP `
+      -LocalPort $Port `
+      -Profile Private,Public `
+      -RemoteAddress LocalSubnet | Out-Null
+    Write-Output "[OK] Configured LocalSubnet firewall rule for TCP $Port"
+  } catch {
+    Write-Output "[WARN] Firewall rule skipped: $($_.Exception.Message)"
   }
-} else {
-  Set-Content -Path $TokenFile -Value $Token -NoNewline -Encoding ASCII
 }
 
-# Ensure LocalSubnet-only Windows Firewall rule for port (covers both Private & Public Wi-Fi profiles, never Internet)
-$RuleName = "RTX Spark Daemon (LAN $Port)"
-try {
-  $existingRule = Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue
-  if ($existingRule) {
-    Remove-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue | Out-Null
-  }
-  New-NetFirewallRule `
-    -DisplayName $RuleName `
-    -Direction Inbound `
-    -Action Allow `
-    -Protocol TCP `
-    -LocalPort $Port `
-    -Profile Private,Public `
-    -RemoteAddress LocalSubnet | Out-Null
-  Write-Output "[OK] Configured LocalSubnet firewall rule for TCP $Port"
-} catch {
-  Write-Output "[WARN] Firewall rule skipped: $($_.Exception.Message)"
-}
-
-# Build daemon arguments
-$ArgList = @(
-  "`"$DaemonPath`"",
-  "--host", $BindHost,
-  "--port", "$Port",
-  "--interval", "$Interval",
-  "--token", "`"$Token`""
-)
+# Serialize data separately from launcher code, including media paths.
+$ArgList = @($DaemonPath, "--host", $BindHost, "--port", "$Port", "--interval", "$Interval")
 if (!$NoExec) { $ArgList += "--allow-exec" }
-if (!$NoSystemControl) { $ArgList += "--allow-system-control" }
+if ($EnableControl) { $ArgList += "--allow-system-control" }
 foreach ($r in $MediaRoots) {
   if (![string]::IsNullOrWhiteSpace($r)) {
-    $ArgList += @("--media-root", "`"$r`"")
+    $ArgList += @("--media-root", $r)
   }
 }
-$ArgString = $ArgList -join " "
+$LaunchJson = ConvertTo-Json -Compress -InputObject (@($PyCmd) + $ArgList)
+$LaunchData = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($LaunchJson))
 
-# Write local launcher script (contains token locally only, outside git)
+# Read credentials at launch, never embed them in the generated command.
 $RunScript = Join-Path $StateDir "start_rtx_spark.ps1"
-$DaemonLog = Join-Path $StateDir "daemon.out.log"
 @"
-& `"$PyCmd`" $ArgString *>> `"$DaemonLog`"
+`$env:SPARK_TOKEN = [IO.File]::ReadAllText((Join-Path `$PSScriptRoot 'token.txt'))
+`$env:SPARK_ALLOW_EXEC = '0'
+`$launch = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$LaunchData')) | ConvertFrom-Json
+`$exe, `$daemonArgs = `$launch
+`$log = Join-Path `$PSScriptRoot 'daemon.out.log'
+& `$exe @daemonArgs *>> `$log
 "@ | Set-Content -Path $RunScript -Encoding UTF8
 
 # Stop any prior spark_daemon.py instance
@@ -193,7 +225,7 @@ if (!$StartedViaTask) {
     $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $CmdLine }
     Write-Output "[OK] Spawned detached daemon via Win32_Process (PID=$($res.ProcessId), rc=$($res.ReturnValue))"
   } catch {
-    Start-Process -FilePath $PyCmd -ArgumentList $ArgString -WindowStyle Hidden -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog
+    Start-Process -FilePath powershell.exe -ArgumentList "-ExecutionPolicy Bypass -File `"$RunScript`"" -WindowStyle Hidden -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog
   }
   for ($i = 0; $i -lt 8; $i++) {
     Start-Sleep -Milliseconds 600
@@ -203,26 +235,30 @@ if (!$StartedViaTask) {
 
 $Healthy = Test-LocalDaemonHealth $Port $Token
 if (!$Healthy) {
-  $ErrLog = Join-Path $StateDir "daemon.err.log"
-  $ErrTail = if (Test-Path $ErrLog) { (Get-Content -Raw $ErrLog) } else { "Daemon did not answer on 127.0.0.1:$Port" }
-  throw "RTX Spark daemon failed to start: $ErrTail"
+  throw "RTX Spark daemon did not answer on 127.0.0.1:$Port. Check local logs."
 }
 
-$LanIps = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-  Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
-  Select-Object -ExpandProperty IPAddress)
-
+$LanIps = @()
+if ($Lan) {
+  $LanIps = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
+    Select-Object -ExpandProperty IPAddress)
+}
 $PrimaryUrl = if ($LanIps.Count -gt 0) { "http://{0}:{1}" -f $LanIps[0], $Port } else { "http://127.0.0.1:{0}" -f $Port }
+$ReportedToken = if ($EmitToken) { $Token } else { $TokenPreview }
 $DeployJson = ([ordered]@{
   ok = $true
   url = $PrimaryUrl
   port = $Port
-  token = $Token
+  token = $ReportedToken
+  token_file = $TokenFile
+  system_control_enabled = $EnableControl
   ips = $LanIps
   interactive_session = $StartedViaTask
   exec_enabled = (!$NoExec)
 } | ConvertTo-Json -Compress)
 
+Write-Output "[OK] URL: $PrimaryUrl"
 Write-Output "=== RTX Spark Daemon Running ==="
 foreach ($ip in $LanIps) {
   Write-Output ("  Mac App URL : http://{0}:{1}" -f $ip, $Port)

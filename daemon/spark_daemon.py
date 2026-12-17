@@ -16,6 +16,7 @@ import argparse
 import base64
 import datetime
 import hashlib
+import hmac
 import json
 import math
 import mimetypes
@@ -27,21 +28,44 @@ import shutil
 import sqlite3
 import struct
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
 import zlib
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, quote, urlparse
 
-VERSION = "1.9.1"
+try:
+    if __package__:
+        from . import desktop_win
+    else:
+        import desktop_win
+except ImportError:
+    if "--doctor" not in sys.argv:
+        raise
+    desktop_win = None
+
+try:
+    if __package__:
+        from .ssh_channel import SSHChannel, SSHResult, ps_single_quote
+    else:
+        from ssh_channel import SSHChannel, SSHResult, ps_single_quote
+except ImportError:
+    if "--doctor" not in sys.argv:
+        raise
+    SSHChannel = None
+
+VERSION = "2.0.0"
 ALLOWED_SERVICE_ACTIONS = {"todesk_start", "todesk_stop", "virtual_display_prepare", "desktop_screenshot"}
+_SSH_PROBE_MODEL_RE = re.compile(r"\A[A-Za-z0-9._:/@+-]{1,160}\Z")
 
 
 def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
@@ -143,6 +167,9 @@ class DaemonConfig:
     ssh_monitor_port: int = 22
     ssh_exec_target: str = ""
     ssh_exec_key: str = ""
+    ssh_exec_port: int = 22
+    ssh_bin: str = ""
+    stress_verify_timeout_sec: float = 15.0
 
 
 class EventBroker:
@@ -177,6 +204,29 @@ class EventBroker:
                     self._clients.remove(d)
 
 
+def _same_ssh_key_path(key_a: str, key_b: str) -> bool:
+    """Returns True when two non-empty SSH key paths refer to the same file."""
+    a = (key_a or "").strip()
+    b = (key_b or "").strip()
+    if not a or not b:
+        return False
+    norm_a = os.path.normcase(os.path.realpath(os.path.expanduser(a)))
+    norm_b = os.path.normcase(os.path.realpath(os.path.expanduser(b)))
+    return norm_a == norm_b
+
+
+def _mode_for(cfg: DaemonConfig, has_exec: bool) -> str:
+    if cfg.demo:
+        return "demo"
+    if cfg.ssh_monitor_target:
+        if has_exec and cfg.allow_exec:
+            return "ssh_exec_bridge"
+        return "ssh_readonly"
+    if platform.system() == "Windows":
+        return "local_windows"
+    return "local_non_windows"
+
+
 class SparkState:
     def __init__(self, cfg: DaemonConfig) -> None:
         self.cfg = cfg
@@ -190,10 +240,50 @@ class SparkState:
         self.db_path = db_path
         self._init_db()
 
+        # SSH transport channels (read-only monitor key must NEVER be reused for execution)
+        self.ssh_monitor_ch: SSHChannel | None = None
+        self.ssh_exec_ch: SSHChannel | None = None
+        self.ssh_exec_rejected_reason_zh: str = ""
+        self.ssh_exec_rejected_reason_en: str = ""
+        if not cfg.demo and cfg.ssh_monitor_target:
+            self.ssh_monitor_ch = SSHChannel(
+                target=cfg.ssh_monitor_target,
+                key=cfg.ssh_monitor_key,
+                port=cfg.ssh_monitor_port,
+                ssh_bin=cfg.ssh_bin,
+                connect_timeout=5,
+            )
+        if not cfg.demo and cfg.ssh_exec_target:
+            if _same_ssh_key_path(cfg.ssh_monitor_key, cfg.ssh_exec_key):
+                self.ssh_exec_rejected_reason_zh = (
+                    "已拒绝启动 SSH 执行通道：执行密钥（--ssh-exec-key）与只读监控密钥（--ssh-key）相同，"
+                    "只读监控密钥绝不用于执行，请为执行通道配置独立密钥。"
+                )
+                self.ssh_exec_rejected_reason_en = (
+                    "Refused to start SSH execution channel: --ssh-exec-key matches the read-only monitor key (--ssh-key). "
+                    "Read-only keys must never be used for execution; configure a separate key."
+                )
+            elif cfg.allow_exec:
+                self.ssh_exec_ch = SSHChannel(
+                    target=cfg.ssh_exec_target,
+                    key=cfg.ssh_exec_key,
+                    port=cfg.ssh_exec_port,
+                    ssh_bin=cfg.ssh_bin,
+                    connect_timeout=6,
+                )
+
         # Telemetry & peak window state
-        self.collector_mode: str = "demo" if cfg.demo else ("ssh_monitor" if cfg.ssh_monitor_target else "local")
+        if cfg.demo:
+            self.collector_mode: str = "demo"
+        elif cfg.ssh_monitor_target and self.ssh_exec_ch is not None and cfg.allow_exec:
+            self.collector_mode = "ssh_exec_bridge"
+        elif cfg.ssh_monitor_target:
+            self.collector_mode = "ssh_monitor"
+        else:
+            self.collector_mode = "local"
         self.collector_online: bool = bool(cfg.demo)
         self.collector_error: str | None = None
+        self.collector_error_kind: str | None = None
         self.last_successful_sample_ts: float | None = time.time() if cfg.demo else None
         self.samples: list[dict[str, Any]] = []
         self.external_processes: list[dict[str, Any]] = []
@@ -203,11 +293,19 @@ class SparkState:
         # Virtual desktop & headless session state
         if cfg.demo:
             vd_ready, vd_driver, vd_res, vd_state = True, "Parsec VDD (Headless)", "1920x1080@60Hz", "headless_ready"
+        elif self.collector_mode == "ssh_exec_bridge":
+            vd_ready, vd_driver, vd_res, vd_state = False, "SSH Exec Bridge (No Desktop)", "Headless (SSH)", "ssh_exec_bridge"
         elif cfg.ssh_monitor_target:
             vd_ready, vd_driver, vd_res, vd_state = False, "SSH Read-Only Monitor", "Headless (SSH)", "ssh_monitor"
         else:
             vd_ready, vd_driver, vd_res, vd_state = False, "Pending Probe", "Unknown", "headless"
+        self._desktop_lock = threading.RLock()
         self.virtual_desktop: dict[str, Any] = {
+            "capture_ready": True if cfg.demo else None,
+            "input_ready": True if cfg.demo else None,
+            "checks": {},
+            "frame_id": None,
+            "captured_at": None,
             "display_ready": vd_ready,
             "driver": vd_driver,
             "resolution": vd_res,
@@ -289,13 +387,20 @@ class SparkState:
             "results": [],
         }
         self._stress_stop_event: threading.Event | None = None
+        self._stress_procs: list[subprocess.Popen] = []
         self.stress_state: dict[str, Any] = {
             "active": False,
+            "phase": "idle",  # idle | starting | verified | failed | stopped
             "mode": None,
             "target_name": None,
             "started_at": None,
             "pids": [],
             "max_temp_c": 88.0,
+            "baseline_gpu_util": None,
+            "baseline_power_w": None,
+            "verify_note_zh": "",
+            "verify_note_en": "",
+            "last_error": None,
         }
         self.model_pull_state: dict[str, Any] = {
             "running": False,
@@ -322,14 +427,26 @@ class SparkState:
         }
 
         self._load_persisted_state()
+        if self.ssh_exec_rejected_reason_zh:
+            self.add_notification(
+                level="alert",
+                kind="ssh_exec_key_rejected",
+                title_zh="已拒绝启动 SSH 执行通道",
+                title_en="SSH execution channel refused",
+                body_zh=self.ssh_exec_rejected_reason_zh,
+                body_en=self.ssh_exec_rejected_reason_en,
+            )
         if cfg.demo:
             self._seed_demo_state()
 
     # ------------------------------------------------------------------
     # SQLite persistence
     # ------------------------------------------------------------------
-    def _conn(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.db_path)
+    @contextmanager
+    def _conn(self):
+        # A SQLite transaction alone leaves the file open until GC on Windows.
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            yield conn
 
     def _init_db(self) -> None:
         with self._conn() as conn:
@@ -464,6 +581,9 @@ class SparkState:
         val = path.strip().strip('"').strip("'")
         if not key or not val:
             raise ValueError("alias and path are required")
+        allowed, err_zh, _ = self._is_dir_within_authorized_roots(val)
+        if not allowed:
+            raise PermissionError(err_zh)
         with self.lock:
             self.workspace_aliases[key] = val
             with self._conn() as conn:
@@ -559,10 +679,6 @@ class SparkState:
 
         for r in self.cfg.media_roots:
             _add(r)
-        with self.lock:
-            alias_paths = list(self.workspace_aliases.values())
-        for ap in alias_paths:
-            _add(ap)
 
         if not self.cfg.media_roots and not self.cfg.demo and not self.cfg.ssh_monitor_target and platform.system() == "Windows":
             home = Path.home()
@@ -571,6 +687,49 @@ class SparkState:
                 if cand.is_dir():
                     _add(str(cand))
         return roots
+
+    def _is_dir_within_authorized_roots(self, raw_path: str) -> tuple[bool, str, str]:
+        if not raw_path or not isinstance(raw_path, str):
+            return False, "目录路径为空", "Directory path is empty"
+        try:
+            expanded = os.path.expanduser(raw_path.strip())
+            real_target = os.path.realpath(expanded)
+        except OSError as exc:
+            return False, f"无法解析目录路径：{exc}", f"Invalid directory path: {exc}"
+
+        blocked_segments = {
+            ".ssh", ".rtx-spark", ".gnupg", ".aws", ".kube", "appdata", "credentials", "sam", "ntuser.dat",
+        }
+        parts = [p.lower() for p in Path(real_target).parts]
+        if any(seg in blocked_segments for seg in parts):
+            return (
+                False,
+                f"拒绝保存目录别名：路径 {raw_path} 包含受保护敏感目录",
+                f"Alias path '{raw_path}' contains a protected directory segment",
+            )
+
+        roots = self._effective_media_roots()
+        if not roots:
+            return (
+                False,
+                "拒绝保存目录别名：尚未配置授权目录（--media-root）",
+                "Cannot save alias: no authorized --media-root configured",
+            )
+
+        target_cmp = os.path.normcase(real_target)
+        for root in roots:
+            try:
+                real_root = os.path.realpath(root)
+                root_cmp = os.path.normcase(real_root)
+                if os.path.commonpath([target_cmp, root_cmp]) == root_cmp:
+                    return True, "", ""
+            except (ValueError, OSError):
+                continue
+        return (
+            False,
+            f"拒绝保存目录别名：路径 {raw_path} 不在已授权目录（--media-root）范围内",
+            f"Alias path '{raw_path}' is outside authorized --media-root directories",
+        )
 
     def _is_path_authorized(self, raw_path: str) -> str | None:
         if not raw_path or not isinstance(raw_path, str):
@@ -925,7 +1084,9 @@ class SparkState:
                 "command_plan": {
                     "natural_language": "用 Qwen4 按本地索引和字幕定位 11 月演讲视频片段，不生成额外缓存",
                     "parser_tier": "local_llm_fallback",
-                    "intermediate_command": 'ssh rtx-spark "spark-exec local-find --model qwen4 --mode index-only --range 2026-11"',
+                    "intermediate_command": "演示模式素材检索：[D:\\Media\\2026-11]（关键词：11月 演讲视频）",
+                    "channel": "local",
+                    "executable": True,
                     "risk_level": "read_only",
                     "execution": {"status": "running", "exit_code": None, "duration_ms": None, "artifact_url": None},
                 },
@@ -1089,88 +1250,65 @@ class SparkState:
 
     def _collect_ssh_monitor_sample(self) -> dict[str, Any]:
         ts = time.time()
-        cmd = ["/usr/bin/ssh"]
-        if self.cfg.ssh_monitor_key:
-            cmd.extend(["-i", os.path.expanduser(self.cfg.ssh_monitor_key), "-o", "IdentitiesOnly=yes"])
-        cmd.extend(
-            [
-                "-p",
-                str(self.cfg.ssh_monitor_port),
-                "-S",
-                "none",
-                "-T",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "StrictHostKeyChecking=yes",
-                "-o",
-                "ClearAllForwardings=yes",
-                "-o",
-                "ForwardAgent=no",
-                "-o",
-                "ConnectTimeout=5",
-                self.cfg.ssh_monitor_target,
-                self.cfg.ssh_monitor_command or "spark-monitor",
-            ]
+        ch = self.ssh_monitor_ch or SSHChannel(
+            target=self.cfg.ssh_monitor_target,
+            key=self.cfg.ssh_monitor_key,
+            port=self.cfg.ssh_monitor_port,
+            ssh_bin=self.cfg.ssh_bin,
+            connect_timeout=5,
         )
         w = t = g = mem_used = mem_total = None
         err_msg: str | None = None
-        try:
-            proc = subprocess.run(
-                cmd,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=12,
-            )
-            combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-            obj = self._parse_ssh_monitor_payload(combined)
-            if obj is not None:
-                w = safe_float(obj.get("w"))
-                raw_t = safe_float(obj.get("t"))
-                t = round(raw_t, 1) if raw_t is not None else None
-                g = safe_float(obj.get("g"))
-                mu = safe_float(obj.get("mem"))
-                mt = safe_float(obj.get("total"))
-                mem_used = round(mu / 1024.0, 1) if mu is not None else None
-                mem_total = round(mt / 1024.0, 1) if mt is not None else None
-                jobs = self._parse_job_lines(obj.get("jobs"))
-                models = [str(m).strip() for m in (obj.get("models") or []) if str(m).strip()]
-                with self.lock:
-                    self.collector_online = True
-                    self.collector_error = None
-                    self.last_successful_sample_ts = ts
-                    self.external_processes = jobs
-                    self.ssh_models = models
-                    self.virtual_desktop["checked_at"] = utc_now_iso()
-                    if models and not self.inference.get("selected_model"):
-                        self.inference["selected_model"] = models[0]
-                    if models and self.inference.get("run_count", 0) == 0:
-                        sel = self.inference.get("selected_model") or models[0]
+        err_kind: str | None = None
+        res = ch.run_raw(
+            self.cfg.ssh_monitor_command or "spark-monitor",
+            timeout=12,
+            max_output=65536,
+        )
+        combined = (res.stdout or "") + "\n" + (res.stderr or "")
+        obj = self._parse_ssh_monitor_payload(combined)
+        if obj is not None:
+            w = safe_float(obj.get("w"))
+            raw_t = safe_float(obj.get("t"))
+            t = round(raw_t, 1) if raw_t is not None else None
+            g = safe_float(obj.get("g"))
+            mu = safe_float(obj.get("mem"))
+            mt = safe_float(obj.get("total"))
+            mem_used = round(mu / 1024.0, 1) if mu is not None else None
+            mem_total = round(mt / 1024.0, 1) if mt is not None else None
+            jobs = self._parse_job_lines(obj.get("jobs"))
+            models = [str(m).strip() for m in (obj.get("models") or []) if str(m).strip()]
+            with self.lock:
+                self.collector_online = True
+                self.collector_error = None
+                self.collector_error_kind = None
+                self.last_successful_sample_ts = ts
+                self.external_processes = jobs
+                self.ssh_models = models
+                self.virtual_desktop["checked_at"] = utc_now_iso()
+                if models and not self.inference.get("selected_model"):
+                    self.inference["selected_model"] = models[0]
+                if models and self.inference.get("run_count", 0) == 0:
+                    sel = self.inference.get("selected_model") or models[0]
+                    if self.ssh_exec_ch is not None and self.cfg.allow_exec:
+                        self.inference["diagnosis_zh"] = f"{sel} · SSH 执行桥接在线（已发现 {len(models)} 个模型目录，可经 SSH 测速）"
+                        self.inference["diagnosis_en"] = f"{sel} · SSH exec bridge live ({len(models)} model folder(s); TTFT probe via SSH available)"
+                        self.inference["recommendation_zh"] = "可通过独立 SSH 执行通道在 RTX 上测速 Ollama、检索素材或执行受控命令。"
+                        self.inference["recommendation_en"] = "Use dedicated SSH execution channel for RTX Ollama TTFT probes, media search, or commands."
+                    else:
                         self.inference["diagnosis_zh"] = f"{sel} · 只读 SSH 监测在线（已发现 {len(models)} 个本地模型目录）"
                         self.inference["diagnosis_en"] = f"{sel} · Read-only SSH live ({len(models)} model folder(s) detected)"
-                        self.inference["recommendation_zh"] = "当前通过只读密钥安全采集硬件与进程；如需远程首字探测，可在 RTX 端启动服务。"
-                        self.inference["recommendation_en"] = "Hardware & process telemetry via read-only SSH key; start daemon on RTX for live TTFT probes."
-            else:
-                if "Permission denied" in combined:
-                    err_msg = "SSH auth failed"
-                elif "Host key" in combined or "IDENTIFICATION" in combined:
-                    err_msg = "Host key check failed"
-                elif "timed out" in combined.lower():
-                    err_msg = "Connection timed out"
-                elif proc.returncode == 255:
-                    err_msg = "SSH unreachable"
-                else:
-                    err_msg = "Invalid monitor payload"
-        except subprocess.TimeoutExpired:
-            err_msg = "SSH timeout"
-        except Exception as exc:
-            err_msg = type(exc).__name__
+                        self.inference["recommendation_zh"] = "当前通过只读密钥安全采集硬件与进程；如需远程首字探测，可在 RTX 端启动服务或配置独立 SSH 执行通道。"
+                        self.inference["recommendation_en"] = "Hardware & process telemetry via read-only SSH key; start daemon on RTX or configure SSH exec channel for live TTFT probes."
+        else:
+            err_kind = res.error_kind
+            err_msg = res.hint_zh if res.hint_zh else "Invalid monitor payload"
 
         if err_msg is not None:
             with self.lock:
                 self.collector_online = False
                 self.collector_error = err_msg
+                self.collector_error_kind = err_kind
                 self.external_processes = []
 
         return {
@@ -1269,17 +1407,27 @@ class SparkState:
         except Exception:
             pass
 
+    def _record_desktop_probe(self, report, frame=None):
+        with self.lock:
+            self.virtual_desktop.update(
+                error=None, geometry_id=None, frame_id=frame.frame_id if frame else None,
+                captured_at=frame.captured_at if frame else None, checked_at=utc_now_iso(),
+            )
+            self.virtual_desktop.update(report)
+            if not self.virtual_desktop.get("resolution"):
+                self.virtual_desktop["resolution"] = "Unknown"
+
     def _refresh_virtual_desktop_real(self) -> None:
-        if platform.system() != "Windows":
+        if self._runtime_mode() != "local_windows":
             return
+        with self._desktop_lock:
+            self._record_desktop_probe(desktop_win.probe_desktop())
+        # Service and listener observations are independent of desktop readiness.
         try:
             ps = (
-                "$d = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | "
-                "Select-Object Name,CurrentHorizontalResolution,CurrentVerticalResolution); "
                 "$td = @(Get-Process -Name '*ToDesk*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name); "
-                "$lu = (Get-Process LogonUI -ErrorAction SilentlyContinue | Measure-Object).Count; "
                 "$rdp = (Get-NetTCPConnection -LocalPort 3389 -State Listen -ErrorAction SilentlyContinue | Measure-Object).Count; "
-                "[ordered]@{displays=$d; todesk=$td; logonui=$lu; rdp=$rdp} | ConvertTo-Json -Compress"
+                "[ordered]@{todesk=$td; rdp=$rdp} | ConvertTo-Json -Compress"
             )
             proc = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
@@ -1289,41 +1437,11 @@ class SparkState:
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 info = json.loads(proc.stdout.strip())
-                displays = info.get("displays") or []
-                if isinstance(displays, dict):
-                    displays = [displays]
-                todesk_procs = info.get("todesk") or []
-                logonui_cnt = int(info.get("logonui") or 0)
-                rdp_cnt = int(info.get("rdp") or 0)
-                active_disp = next((d for d in displays if d.get("CurrentHorizontalResolution")), None)
                 with self.lock:
-                    has_active_grant = any(
-                        r.get("status") in ("approved", "auto_approved") for r in self.access_requests.values()
-                    )
-                    # Do not falsely mark idle ToDesk background tray as active remote control
-                    remote_active = bool(has_active_grant)
                     self.virtual_desktop.update(
-                        {
-                            "display_ready": active_disp is not None,
-                            "driver": active_disp.get("Name", "Virtual Display") if active_disp else "No Active Display",
-                            "resolution": (
-                                f"{active_disp['CurrentHorizontalResolution']}x{active_disp['CurrentVerticalResolution']}"
-                                if active_disp
-                                else "Headless"
-                            ),
-                            "session_locked": logonui_cnt > 0,
-                            "todesk_standby": bool(todesk_procs) and not remote_active,
-                            "rdp_ready": rdp_cnt > 0,
-                            "arch": platform.machine() or "ARM64",
-                            "session_state": (
-                                "remote_active"
-                                if remote_active
-                                else ("locked" if logonui_cnt > 0 else ("active" if active_disp else "headless"))
-                            ),
-                            "remote_control_active": remote_active,
-                            "remote_client": "ToDesk" if remote_active else None,
-                            "checked_at": utc_now_iso(),
-                        }
+                        todesk_standby=bool(info.get("todesk")),
+                        rdp_ready=int(info.get("rdp") or 0) > 0,
+                        arch=platform.machine(),
                     )
         except Exception:
             pass
@@ -1886,7 +2004,12 @@ class SparkState:
             "note_en": note_en,
         }
 
-    def run_models_self_check(self, mode: str = "static", target_models: list[str] | None = None) -> dict[str, Any]:
+    def run_models_self_check(
+        self,
+        mode: str = "static",
+        target_models: list[str] | None = None,
+        on_done: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         """Inspects all local models (Ollama + llama.cpp GGUF) together: static health + optional live benchmark."""
         inv = self.get_inventory()
         all_models = (inv.get("windows") or []) + (inv.get("wsl") or [])
@@ -1906,6 +2029,7 @@ class SparkState:
                 self.self_check_state = {
                     "running": False,
                     "mode": "static",
+                    "status": "completed",
                     "checked_at": utc_now_iso(),
                     "total": len(static_results),
                     "done": len(static_results),
@@ -1918,17 +2042,59 @@ class SparkState:
             self.broker.publish("models_self_check", snap)
             return snap
 
+        probe_cap = self.current_capabilities()["inference_probe"]
+        if not probe_cap["available"]:
+            snap = {
+                "running": False,
+                "mode": "live",
+                "status": "blocked",
+                "checked_at": utc_now_iso(),
+                "total": 0,
+                "done": 0,
+                "current_model": None,
+                "summary_zh": probe_cap["reason_zh"],
+                "summary_en": probe_cap["reason_en"],
+                "results": static_results,
+            }
+            with self.lock:
+                self.self_check_state = dict(snap)
+            self.broker.publish("models_self_check", snap)
+            return snap
+
         # Live benchmark mode runs asynchronously across runnable targets
         targets = [
             m for m in all_models
             if m.get("runnable") and (not target_models or m["name"] in target_models)
         ]
+        if not targets:
+            snap = {
+                "running": False,
+                "mode": "live",
+                "status": "failed",
+                "checked_at": utc_now_iso(),
+                "total": 0,
+                "done": 0,
+                "current_model": None,
+                "summary_zh": "未检测到可运行的模型，无法执行实测自检",
+                "summary_en": "No runnable models found for live self-check",
+                "results": static_results,
+            }
+            with self.lock:
+                self.self_check_state = dict(snap)
+            self.broker.publish("models_self_check", snap)
+            if on_done:
+                on_done(snap)
+            return snap
+
         with self.lock:
             if self.self_check_state.get("running"):
-                return dict(self.self_check_state)
+                snap = dict(self.self_check_state)
+                snap["already_running"] = True
+                return snap
             self.self_check_state = {
                 "running": True,
                 "mode": "live",
+                "status": "running",
                 "checked_at": utc_now_iso(),
                 "total": len(targets),
                 "done": 0,
@@ -1949,7 +2115,7 @@ class SparkState:
                     self.self_check_state["summary_zh"] = f"正在实测（{idx + 1}/{len(targets)}）：{m_name}…"
                     self.self_check_state["summary_en"] = f"Probing ({idx + 1}/{len(targets)}): {m_name}…"
                 probe = self.run_inference_probe(model_override=m_name)
-                ok = probe.get("status") not in ("offline", "error") and probe.get("last_ttft_ms") is not None
+                ok = probe.get("status") not in ("offline", "error", "blocked") and probe.get("last_ttft_ms") is not None
                 if ok:
                     passed += 1
                     results_map[m_name].update(
@@ -1974,27 +2140,53 @@ class SparkState:
                     self.self_check_state["results"] = list(results_map.values())
                 self.broker.publish("models_self_check", dict(self.self_check_state))
 
+            final_status = "completed" if passed > 0 else "failed"
             with self.lock:
                 self.self_check_state["running"] = False
+                self.self_check_state["status"] = final_status
                 self.self_check_state["current_model"] = None
                 self.self_check_state["checked_at"] = utc_now_iso()
                 self.self_check_state["summary_zh"] = f"全部实测完成：{passed}/{len(targets)} 个模型通过（{vision_cnt} 个支持看图）"
                 self.self_check_state["summary_en"] = f"Live self-check complete: {passed}/{len(targets)} passed ({vision_cnt} vision)"
                 final_snap = dict(self.self_check_state)
             self.broker.publish("models_self_check", final_snap)
+            if on_done:
+                try:
+                    on_done(final_snap)
+                except Exception:
+                    pass
 
         threading.Thread(target=_worker, daemon=True, name="spark-model-selfcheck").start()
         return snap
 
-    def start_model_pull(self, model_name: str) -> dict[str, Any]:
+    def start_model_pull(
+        self,
+        model_name: str,
+        on_done: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         """Pulls an Ollama or HuggingFace GGUF model (small/fast/vision) on RTX in background with real streaming progress."""
         tag = str(model_name or "").strip()
         if not tag or not re.match(r"^[a-zA-Z0-9._:/-]{2,140}$", tag):
             raise ValueError("invalid model tag")
 
+        cap = self.current_capabilities()["model_pull"]
+        if not cap["available"]:
+            return {
+                "ok": False,
+                "running": False,
+                "model": tag,
+                "status": "blocked",
+                "percent": 0,
+                "message_zh": cap["reason_zh"],
+                "message_en": cap["reason_en"],
+                "updated_at": utc_now_iso(),
+            }
+
         with self.lock:
             if self.model_pull_state.get("running"):
-                return dict(self.model_pull_state)
+                snap = dict(self.model_pull_state)
+                snap["already_running"] = True
+                return snap
             self._pull_cancel_event.clear()
             self.model_pull_state = {
                 "running": True,
@@ -2011,9 +2203,17 @@ class SparkState:
             def _demo_pull() -> None:
                 for pct in (25, 65, 100):
                     if self._pull_cancel_event.is_set():
+                        with self.lock:
+                            final_snap = dict(self.model_pull_state)
+                        if on_done:
+                            on_done(final_snap)
                         return
                     time.sleep(0.1)
                     if self._pull_cancel_event.is_set():
+                        with self.lock:
+                            final_snap = dict(self.model_pull_state)
+                        if on_done:
+                            on_done(final_snap)
                         return
                     with self.lock:
                         self.model_pull_state.update(
@@ -2026,6 +2226,13 @@ class SparkState:
                                 "updated_at": utc_now_iso(),
                             }
                         )
+                        final_snap = dict(self.model_pull_state)
+                self.broker.publish("model_pull_updated", final_snap)
+                if on_done:
+                    try:
+                        on_done(final_snap)
+                    except Exception:
+                        pass
             threading.Thread(target=_demo_pull, daemon=True, name="spark-demo-pull").start()
             return snap
 
@@ -2123,7 +2330,14 @@ class SparkState:
                         resp_obj.close()
                     except Exception:
                         pass
-            self.broker.publish("model_pull_updated", dict(self.model_pull_state))
+            with self.lock:
+                final_snap = dict(self.model_pull_state)
+            self.broker.publish("model_pull_updated", final_snap)
+            if on_done:
+                try:
+                    on_done(final_snap)
+                except Exception:
+                    pass
 
         threading.Thread(target=_pull_worker, daemon=True, name="spark-model-pull").start()
         return snap
@@ -2765,21 +2979,87 @@ class SparkState:
                             seen_ids.add("llama_bench")
                             tools.append({"id": "llama_bench", "name": "llama-bench (GPU 算力测速)", "path": os.path.join(dirpath, fn), "status": "installed", "category": "benchmark"})
 
-        # Always include built-in safe headless dual stress option
-        tools.append(
-            {
-                "id": "builtin_dual_stress",
-                "name": "RTX Spark 无屏双烤压测（88°C 温控保护）",
-                "path": "builtin:dual_stress",
-                "status": "installed",
-                "category": "stress_benchmark",
-            }
-        )
+        if platform.system() == "Windows":
+            # Include built-in safe headless dual stress option only on Windows RTX
+            tools.append(
+                {
+                    "id": "builtin_dual_stress",
+                    "name": "RTX Spark 无屏双烤压测（88°C 温控保护）",
+                    "path": "builtin:dual_stress",
+                    "status": "installed",
+                    "category": "stress_benchmark",
+                }
+            )
         return tools
 
-    def launch_local_tool(self, tool_id: str, duration_sec: int = 120) -> dict[str, Any]:
-        if not self.cfg.allow_exec and not self.cfg.demo:
-            return {"ok": False, "status": "blocked", "message_zh": "未开启受控执行权限（--allow-exec）", "message_en": "Controlled execution disabled (--allow-exec)"}
+    def _spawn_cpu_stress_processes(self, duration_sec: int) -> list[subprocess.Popen]:
+        """Spawns multi-process CPU stress workers (bypasses Python GIL unlike threads)."""
+        worker_count = max(2, min(8, (os.cpu_count() or 4) // 2))
+        burn_code = (
+            "import math, sys, time\n"
+            "dl = time.time() + float(sys.argv[1])\n"
+            "x = 1.0001\n"
+            "while time.time() < dl:\n"
+            "    for _ in range(20000):\n"
+            "        x = math.sin(x) * math.cos(x) + 1.0001\n"
+        )
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if platform.system() == "Windows" else 0
+        procs: list[subprocess.Popen] = []
+        for _ in range(worker_count):
+            proc = subprocess.Popen(
+                [sys.executable, "-c", burn_code, str(max(1, int(duration_sec)))],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+            )
+            procs.append(proc)
+        return procs
+
+    @staticmethod
+    def _terminate_procs(procs: list[subprocess.Popen]) -> None:
+        for p in procs:
+            try:
+                if p.poll() is None:
+                    p.terminate()
+            except Exception:
+                pass
+        for p in procs:
+            try:
+                if p.poll() is None:
+                    p.wait(timeout=1.5)
+            except Exception:
+                try:
+                    p.kill()
+                    p.wait(timeout=1.0)
+                except Exception:
+                    pass
+
+    def _stop_local_stress_workers(self) -> bool:
+        """Stops in-process stress event and terminates spawned CPU worker subprocesses."""
+        with self.lock:
+            had_active = bool(self.stress_state.get("active") or self._stress_procs)
+            ev = self._stress_stop_event
+            self._stress_stop_event = None
+            procs = list(self._stress_procs)
+            self._stress_procs = []
+        if ev is not None:
+            ev.set()
+        if procs:
+            self._terminate_procs(procs)
+        return had_active
+
+    def launch_local_tool(self, tool_id: str, duration_sec: int = 120, task_id: str | None = None) -> dict[str, Any]:
+        caps = self.current_capabilities()
+        cap_key = "dual_stress" if tool_id == "builtin_dual_stress" else "tool_launch"
+        cap = caps[cap_key]
+        if not cap["available"]:
+            return {
+                "ok": False,
+                "status": "blocked",
+                "message_zh": cap["reason_zh"],
+                "message_en": cap["reason_en"],
+            }
 
         tools = self.discover_local_tools()
         tool = next((t for t in tools if t["id"] == tool_id), None)
@@ -2789,11 +3069,22 @@ class SparkState:
         if self.cfg.demo:
             with self.lock:
                 self.stress_state.update(
-                    {"active": True, "mode": tool_id, "target_name": tool["name"], "started_at": utc_now_iso(), "pids": [40210]}
+                    {
+                        "active": True,
+                        "phase": "verified",
+                        "mode": tool_id,
+                        "target_name": tool["name"],
+                        "started_at": utc_now_iso(),
+                        "pids": [40210],
+                        "verify_note_zh": f"[演示] {tool['name']} 已运行",
+                        "verify_note_en": f"[Demo] {tool['name']} running",
+                        "last_error": None,
+                    }
                 )
             return {
                 "ok": True,
                 "status": "completed",
+                "phase": "verified",
                 "tool": tool,
                 "pid": 40210,
                 "message_zh": f"[演示] 已启动 {tool['name']}（PID 40210），可随时说「停止双烤」或「关闭 {tool['name']}」。",
@@ -2801,10 +3092,10 @@ class SparkState:
             }
 
         if tool_id == "builtin_dual_stress":
-            return self._start_builtin_dual_stress(duration_sec=max(15, min(300, duration_sec)))
+            return self._start_builtin_dual_stress(duration_sec=max(15, min(300, duration_sec)), task_id=task_id)
 
         if platform.system() != "Windows":
-            return {"ok": False, "status": "blocked", "message_zh": "该工具仅支持在 Windows RTX 端启动", "message_en": "Windows RTX only"}
+            return {"ok": False, "status": "blocked", "message_zh": cap["reason_zh"], "message_en": cap["reason_en"]}
 
         exe_path = tool["path"]
         work_dir = os.path.dirname(exe_path) or str(Path.home())
@@ -2812,6 +3103,7 @@ class SparkState:
             pid = 0
             if exe_path.lower().endswith(".lnk"):
                 os.startfile(exe_path)  # type: ignore[attr-defined]
+                phase = "starting"
             else:
                 flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                 proc = subprocess.Popen(
@@ -2823,10 +3115,53 @@ class SparkState:
                     creationflags=flags,
                 )
                 pid = int(proc.pid or 0)
+                # Verify process does not exit immediately after launch
+                time.sleep(0.3)
+                rc = proc.poll()
+                if rc is not None:
+                    err_zh = f"启动 {tool['name']} 失败：进程启动后立即退出（exit {rc}）"
+                    err_en = f"Launch {tool['name']} failed: process exited immediately (exit {rc})"
+                    with self.lock:
+                        self.stress_state.update(
+                            {
+                                "active": False,
+                                "phase": "failed",
+                                "mode": tool_id,
+                                "target_name": tool["name"],
+                                "pids": [],
+                                "verify_note_zh": err_zh,
+                                "verify_note_en": err_en,
+                                "last_error": err_zh,
+                            }
+                        )
+                    self.broker.publish("stress_updated", dict(self.stress_state))
+                    return {
+                        "ok": False,
+                        "status": "failed",
+                        "phase": "failed",
+                        "tool": tool,
+                        "pid": pid,
+                        "exit_code": rc,
+                        "message_zh": err_zh,
+                        "message_en": err_en,
+                    }
+                phase = "verified"
+
             with self.lock:
                 self.stress_state.update(
-                    {"active": True, "mode": tool_id, "target_name": tool["name"], "started_at": utc_now_iso(), "pids": [pid] if pid else []}
+                    {
+                        "active": True,
+                        "phase": phase,
+                        "mode": tool_id,
+                        "target_name": tool["name"],
+                        "started_at": utc_now_iso(),
+                        "pids": [pid] if pid else [],
+                        "verify_note_zh": f"已启动 {tool['name']}" + (f"（PID {pid} 存活）" if pid else "（快捷方式已调用）"),
+                        "verify_note_en": f"Launched {tool['name']}" + (f" (PID {pid} alive)" if pid else " (shortcut invoked)"),
+                        "last_error": None,
+                    }
                 )
+            self.broker.publish("stress_updated", dict(self.stress_state))
             extra_hint = (
                 "（若当前无显示器锁屏看不到界面，也可直接说「启动无屏双烤」运行带 88°C 温控保护的 GPU+CPU 压测，或说「关闭图吧工具箱」随时结束。）"
                 if tool_id == "tuba"
@@ -2835,6 +3170,7 @@ class SparkState:
             return {
                 "ok": True,
                 "status": "completed",
+                "phase": phase,
                 "tool": tool,
                 "pid": pid,
                 "message_zh": f"已启动 {tool['name']}（PID {pid} · {exe_path}）{extra_hint}",
@@ -2843,70 +3179,175 @@ class SparkState:
         except OSError as exc:
             # WinError 740 = executable manifest requires UAC elevation (cannot be clicked headlessly)
             if getattr(exc, "winerror", None) == 740 and tool_id == "tuba":
-                fallback = self._start_builtin_dual_stress(duration_sec=max(15, min(300, duration_sec)))
+                fallback = self._start_builtin_dual_stress(
+                    duration_sec=max(15, min(300, duration_sec)),
+                    task_id=task_id,
+                )
+                fb_ok = bool(fallback.get("ok"))
+                fb_status = str(fallback.get("status") or ("running" if fb_ok else "failed"))
+                prefix_zh = f"检测到 {tool['name']}（{os.path.basename(exe_path)}）要求 Windows 管理员 UAC 弹窗确认，无屏状态下无法自动点击授权；"
+                prefix_en = f"{tool['name']} requires UAC elevation; "
                 return {
-                    "ok": True,
-                    "status": "completed",
+                    "ok": fb_ok,
+                    "status": fb_status,
+                    "phase": fallback.get("phase"),
                     "tool": tool,
                     "fallback": "builtin_dual_stress",
                     "message_zh": (
-                        f"检测到 {tool['name']}（{os.path.basename(exe_path)}）要求 Windows 管理员 UAC 弹窗确认，无屏状态下无法自动点击授权；"
-                        f"已为你自动切换启动「RTX Spark 无屏双烤压测」（{fallback['message_zh']}）"
+                        prefix_zh + f"已切换启动「RTX Spark 无屏双烤压测」：{fallback.get('message_zh', '')}"
+                        if fb_ok
+                        else prefix_zh + f"尝试切换无屏双烤也失败：{fallback.get('message_zh', '')}"
                     ),
-                    "message_en": f"{tool['name']} requires UAC elevation; auto-started headless GPU+CPU dual stress instead.",
+                    "message_en": prefix_en + str(fallback.get("message_en") or ""),
                 }
             return {"ok": False, "status": "failed", "message_zh": f"启动 {tool['name']} 失败：{exc}", "message_en": f"Launch failed: {exc}"}
         except Exception as exc:
             return {"ok": False, "status": "failed", "message_zh": f"启动 {tool['name']} 异常：{exc}", "message_en": f"Launch error: {exc}"}
 
-    def _start_builtin_dual_stress(self, duration_sec: int = 120) -> dict[str, Any]:
-        """Controlled GPU (Ollama/CUDA) + CPU dual stress worker with hard 88°C thermal cutoff."""
-        self.stop_stress_or_tool()
+    def _start_builtin_dual_stress(self, duration_sec: int = 120, task_id: str | None = None) -> dict[str, Any]:
+        """Controlled GPU (Ollama/llama-bench) + multi-process CPU dual stress with load verification & 88°C cutoff."""
+        cap = self.current_capabilities()["dual_stress"]
+        if not cap["available"]:
+            return {
+                "ok": False,
+                "status": "blocked",
+                "message_zh": cap["reason_zh"],
+                "message_en": cap["reason_en"],
+            }
+
+        self._stop_local_stress_workers()
+
+        # Check available GPU workload source BEFORE spawning any load (never spin idle)
+        inv = self.get_inventory()
+        all_models = (inv.get("windows") or []) + (inv.get("wsl") or [])
+        ollama_models = [m["name"] for m in all_models if m.get("backend") == "ollama" and m.get("runnable")]
+        stress_model = next((n for n in ollama_models if "7b" in n.lower()), ollama_models[0] if ollama_models else None)
+
+        llama_bench_path: str | None = None
+        gguf_path: str | None = None
+        if not stress_model:
+            lb_tool = next((t for t in self.discover_local_tools() if t["id"] == "llama_bench"), None)
+            gguf_entry = next((m for m in all_models if m.get("backend") == "llama_cpp" and m.get("runnable") and m.get("path")), None)
+            if lb_tool and gguf_entry:
+                llama_bench_path = str(lb_tool["path"])
+                gguf_path = str(gguf_entry["path"])
+
+        if not stress_model and not (llama_bench_path and gguf_path):
+            err_zh = "无法启动双烤：未检测到可用的 GPU 负载源（本地无可运行的 Ollama 模型或 llama-bench）"
+            err_en = "Cannot start dual stress: no runnable GPU workload source (Ollama model or llama-bench) found"
+            with self.lock:
+                self.stress_state.update(
+                    {
+                        "active": False,
+                        "phase": "failed",
+                        "mode": "builtin_dual_stress",
+                        "target_name": "RTX Spark 无屏双烤压测",
+                        "pids": [],
+                        "verify_note_zh": err_zh,
+                        "verify_note_en": err_en,
+                        "last_error": err_zh,
+                    }
+                )
+            self.broker.publish("stress_updated", dict(self.stress_state))
+            return {
+                "ok": False,
+                "status": "failed",
+                "phase": "failed",
+                "message_zh": err_zh,
+                "message_en": err_en,
+            }
+
+        # Sample baseline telemetry before starting load
+        try:
+            baseline = self.collect_sample() or {}
+        except Exception:
+            baseline = {}
+        baseline_gpu = safe_float(baseline.get("gpu_util"))
+        baseline_power = safe_float(baseline.get("power_w"))
+
+        # Spawn multi-process CPU stress workers
+        try:
+            cpu_procs = self._spawn_cpu_stress_processes(duration_sec)
+        except Exception as exc:
+            err_zh = f"无法启动 CPU 多进程压测：{exc}"
+            err_en = f"Failed to spawn CPU stress processes: {exc}"
+            with self.lock:
+                self.stress_state.update(
+                    {
+                        "active": False,
+                        "phase": "failed",
+                        "mode": "builtin_dual_stress",
+                        "target_name": "RTX Spark 无屏双烤压测",
+                        "pids": [],
+                        "verify_note_zh": err_zh,
+                        "verify_note_en": err_en,
+                        "last_error": err_zh,
+                    }
+                )
+            self.broker.publish("stress_updated", dict(self.stress_state))
+            return {"ok": False, "status": "failed", "phase": "failed", "message_zh": err_zh, "message_en": err_en}
+
         stop_ev = threading.Event()
-        self._stress_stop_event = stop_ev
         max_temp = 88.0
+        verify_timeout = max(0.1, float(self.cfg.stress_verify_timeout_sec))
+        poll_sec = min(1.5, max(0.05, verify_timeout / 4.0))
+        pids = [int(p.pid) for p in cpu_procs if p.pid]
+
+        start_note_zh = f"已发出双烤指令，正在 {verify_timeout:g} 秒内核验 GPU 负载上升（最长 {duration_sec} 秒，{max_temp:.0f}°C 自动熔断）。"
+        start_note_en = f"Dual stress started; verifying GPU load within {verify_timeout:g}s (max {duration_sec}s, {max_temp:.0f}°C cutoff)."
+
         with self.lock:
+            self._stress_stop_event = stop_ev
+            self._stress_procs = list(cpu_procs)
             self.stress_state = {
                 "active": True,
+                "phase": "starting",
                 "mode": "builtin_dual_stress",
                 "target_name": "RTX Spark 无屏双烤压测",
                 "started_at": utc_now_iso(),
-                "pids": [],
+                "pids": pids,
                 "max_temp_c": max_temp,
+                "baseline_gpu_util": baseline_gpu,
+                "baseline_power_w": baseline_power,
+                "verify_note_zh": start_note_zh,
+                "verify_note_en": start_note_en,
+                "last_error": None,
             }
+        self.broker.publish("stress_updated", dict(self.stress_state))
 
-        def _cpu_burn(ev: threading.Event, deadline: float) -> None:
-            x = 1.0001
-            while not ev.is_set() and time.time() < deadline:
-                for _ in range(20000):
-                    x = math.sin(x) * math.cos(x) + 1.0001
+        gpu_err_state: dict[str, Any] = {"consecutive": 0, "last_error": None}
+        gpu_err_lock = threading.Lock()
+        deadline = time.time() + duration_sec
 
-        def _gpu_supervisor() -> None:
-            deadline = time.time() + duration_sec
-            cpu_threads = [threading.Thread(target=_cpu_burn, args=(stop_ev, deadline), daemon=True) for _ in range(max(2, min(8, (os.cpu_count() or 4) // 2)))]
-            for th in cpu_threads:
-                th.start()
-
-            # Pick a fast Ollama model to drive sustained GPU compute
-            inv = self.get_inventory()
-            ollama_models = [m["name"] for m in (inv.get("windows") or []) if m.get("backend") == "ollama" and m.get("runnable")]
-            stress_model = next((n for n in ollama_models if "7b" in n.lower()), ollama_models[0] if ollama_models else None)
-
-            while not stop_ev.is_set() and time.time() < deadline:
-                sample = self.collect_sample()
-                temp_c = safe_float(sample.get("temp_c"))
-                if temp_c is not None and temp_c >= max_temp:
-                    self.add_notification(
-                        level="alert",
-                        kind="thermal_cutoff",
-                        title_zh=f"双烤温控熔断（{temp_c:.0f}°C）",
-                        title_en=f"Stress thermal cutoff ({temp_c:.0f}°C)",
-                        body_zh=f"GPU 温度达到安全阈值 {max_temp:.0f}°C，已自动停止双烤压测。",
-                        body_en=f"GPU reached {max_temp:.0f}°C safety limit; dual stress stopped automatically.",
+        def _update_stress_task(status: str, note_zh: str, note_en: str, exit_code: int) -> None:
+            if not task_id:
+                return
+            snap = None
+            with self.lock:
+                t = self.tasks.get(task_id)
+                if not t or t.get("status") == "cancelled":
+                    return
+                t["status"] = status
+                t["step_index"] = t["step_total"] if status == "completed" else 1
+                t["reply"] = note_zh
+                t["reply_model"] = "rtx-exec"
+                t["step_label_zh"] = note_zh
+                t["step_label_en"] = note_en
+                if "command_plan" in t:
+                    t["command_plan"]["execution"].update(
+                        {"status": status, "exit_code": exit_code, "output": note_zh}
                     )
-                    break
-                if stress_model:
-                    try:
+                t["updated_at"] = utc_now_iso()
+                self._save_task(t)
+                snap = dict(t)
+            self.append_chat_memory("assistant", note_zh, model_name="rtx-exec")
+            if snap:
+                self.broker.publish("task_updated", snap)
+
+        def _gpu_burn() -> None:
+            while not stop_ev.is_set() and time.time() < deadline:
+                try:
+                    if stress_model:
                         body = json.dumps(
                             {
                                 "model": stress_model,
@@ -2922,35 +3363,185 @@ class SparkState:
                             headers={"Content-Type": "application/json"},
                             method="POST",
                         )
-                        with _local_urlopen(req, timeout=25):
+                        with _local_urlopen(req, timeout=min(25, max(2, duration_sec))):
                             pass
-                    except Exception:
-                        time.sleep(1.0)
-                else:
-                    time.sleep(1.5)
+                    elif llama_bench_path and gguf_path:
+                        proc = subprocess.run(
+                            [llama_bench_path, "-m", gguf_path, "-p", "256", "-n", "128", "-r", "1"],
+                            stdin=subprocess.DEVNULL,
+                            capture_output=True,
+                            text=True,
+                            timeout=min(30, max(3, duration_sec)),
+                        )
+                        if proc.returncode != 0:
+                            raise RuntimeError(f"llama-bench exit {proc.returncode}")
+                    with gpu_err_lock:
+                        gpu_err_state["consecutive"] = 0
+                except Exception as exc:
+                    with gpu_err_lock:
+                        gpu_err_state["consecutive"] += 1
+                        gpu_err_state["last_error"] = str(exc)[:140]
+                    stop_ev.wait(min(1.0, poll_sec))
+
+        def _stress_watchdog() -> None:
+            verify_deadline = time.time() + verify_timeout
+            verified = False
+            thermal_triggered = False
+            thermal_temp: float | None = None
+            fail_reason_zh: str | None = None
+            fail_reason_en: str | None = None
+            last_gpu: float | None = baseline_gpu
+            last_power: float | None = baseline_power
+
+            util_threshold = max(35.0, (baseline_gpu if baseline_gpu is not None else 0.0) + 25.0)
+            power_threshold = max(60.0, (baseline_power if baseline_power is not None else 0.0) + 30.0)
+
+            while not stop_ev.is_set() and time.time() < deadline:
+                if stop_ev.wait(poll_sec):
+                    break
+                try:
+                    sample = self.collect_sample() or {}
+                except Exception:
+                    sample = {}
+
+                temp_c = safe_float(sample.get("temp_c"))
+                gpu_util = safe_float(sample.get("gpu_util"))
+                power_w = safe_float(sample.get("power_w"))
+                if gpu_util is not None:
+                    last_gpu = gpu_util
+                if power_w is not None:
+                    last_power = power_w
+
+                # Hard 88°C thermal cutoff (active both during starting and verified)
+                if temp_c is not None and temp_c >= max_temp:
+                    thermal_triggered = True
+                    thermal_temp = temp_c
+                    self.add_notification(
+                        level="alert",
+                        kind="thermal_cutoff",
+                        title_zh=f"双烤温控熔断（{temp_c:.0f}°C）",
+                        title_en=f"Stress thermal cutoff ({temp_c:.0f}°C)",
+                        body_zh=f"GPU 温度达到安全阈值 {max_temp:.0f}°C，已自动停止双烤压测。",
+                        body_en=f"GPU reached {max_temp:.0f}°C safety limit; dual stress stopped automatically.",
+                    )
+                    break
+
+                if not verified:
+                    util_ok = gpu_util is not None and gpu_util >= util_threshold
+                    power_ok = power_w is not None and power_w >= power_threshold
+                    if util_ok or power_ok:
+                        verified = True
+                        note_zh = (
+                            f"双烤负载已核验生效（GPU {gpu_util if gpu_util is not None else '?'}% · "
+                            f"{power_w if power_w is not None else '?'} W · "
+                            f"{temp_c if temp_c is not None else '?'}°C，88°C 温控保护运行中）。"
+                        )
+                        note_en = (
+                            f"Dual stress verified (GPU {gpu_util if gpu_util is not None else '?'}% · "
+                            f"{power_w if power_w is not None else '?'} W · "
+                            f"{temp_c if temp_c is not None else '?'}°C; 88°C cutoff active)."
+                        )
+                        with self.lock:
+                            if self._stress_stop_event is stop_ev:
+                                self.stress_state["phase"] = "verified"
+                                self.stress_state["verify_note_zh"] = note_zh
+                                self.stress_state["verify_note_en"] = note_en
+                                self.stress_state["last_error"] = None
+                        self.broker.publish("stress_updated", dict(self.stress_state))
+                        _update_stress_task("completed", note_zh, note_en, exit_code=0)
+                    else:
+                        with gpu_err_lock:
+                            consec = gpu_err_state["consecutive"]
+                            last_err = gpu_err_state["last_error"]
+                        if consec >= 3:
+                            fail_reason_zh = f"双烤核验失败：GPU 负载请求连续出错（{last_err}），已停止所有压测负载。"
+                            fail_reason_en = f"Dual stress failed: GPU workload errored repeatedly ({last_err}); all workers stopped."
+                            break
+                        if time.time() >= verify_deadline:
+                            err_part = f"（最近错误：{last_err}）" if last_err else ""
+                            fail_reason_zh = (
+                                f"双烤核验失败：{verify_timeout:g} 秒内 GPU 利用率/功耗未明显上升"
+                                f"（当前 GPU {last_gpu if last_gpu is not None else '未知'}% · "
+                                f"{last_power if last_power is not None else '未知'} W）{err_part}，已停止所有压测负载。"
+                            )
+                            fail_reason_en = (
+                                f"Dual stress verification failed: GPU util/power did not rise within {verify_timeout:g}s; "
+                                "all workers stopped."
+                            )
+                            break
 
             stop_ev.set()
+            self._terminate_procs(cpu_procs)
             with self.lock:
-                self.stress_state["active"] = False
-            self.broker.publish("stress_updated", dict(self.stress_state))
+                is_current = self._stress_stop_event is stop_ev
+                if is_current:
+                    self._stress_stop_event = None
+                    self._stress_procs = []
+                    self.stress_state["active"] = False
+                    self.stress_state["pids"] = []
+                    if fail_reason_zh:
+                        self.stress_state["phase"] = "failed"
+                        self.stress_state["verify_note_zh"] = fail_reason_zh
+                        self.stress_state["verify_note_en"] = fail_reason_en or fail_reason_zh
+                        self.stress_state["last_error"] = fail_reason_zh
+                    elif thermal_triggered:
+                        t_zh = f"GPU 温度达到 {thermal_temp:.0f}°C 熔断阈值，已自动停止双烤压测。"
+                        t_en = f"GPU reached {thermal_temp:.0f}°C thermal cutoff; dual stress stopped."
+                        self.stress_state["phase"] = "stopped"
+                        self.stress_state["verify_note_zh"] = t_zh
+                        self.stress_state["verify_note_en"] = t_en
+                    elif self.stress_state.get("phase") != "failed":
+                        self.stress_state["phase"] = "stopped"
+                snap = dict(self.stress_state)
 
-        threading.Thread(target=_gpu_supervisor, daemon=True, name="spark-dual-stress").start()
+            if fail_reason_zh:
+                self.add_notification(
+                    level="alert",
+                    kind="stress_failed",
+                    title_zh="无屏双烤核验失败",
+                    title_en="Dual stress verification failed",
+                    body_zh=fail_reason_zh,
+                    body_en=fail_reason_en or fail_reason_zh,
+                )
+                _update_stress_task("failed", fail_reason_zh, fail_reason_en or fail_reason_zh, exit_code=1)
+            elif thermal_triggered and not verified:
+                t_zh = f"GPU 温度达到 {thermal_temp:.0f}°C 熔断阈值，已自动停止双烤压测。"
+                t_en = f"GPU reached {thermal_temp:.0f}°C thermal cutoff; dual stress stopped."
+                _update_stress_task("failed", t_zh, t_en, exit_code=1)
+
+            self.broker.publish("stress_updated", snap)
+
+        threading.Thread(target=_gpu_burn, daemon=True, name="spark-dual-stress-gpu").start()
+        threading.Thread(target=_stress_watchdog, daemon=True, name="spark-dual-stress").start()
         return {
             "ok": True,
-            "status": "completed",
-            "message_zh": f"已启动 RTX Spark 无屏双烤压测（最长 {duration_sec} 秒，温度达到 {max_temp:.0f}°C 自动熔断停止）。可随时说「停止双烤」。",
-            "message_en": f"Started headless GPU+CPU dual stress ({duration_sec}s max, {max_temp:.0f}°C auto-cutoff).",
+            "status": "running",
+            "phase": "starting",
+            "message_zh": start_note_zh,
+            "message_en": start_note_en,
         }
 
     def stop_stress_or_tool(self) -> dict[str, Any]:
-        if self._stress_stop_event:
-            self._stress_stop_event.set()
+        caps = self.current_capabilities()
+        had_local = self._stop_local_stress_workers()
         stopped_items: list[str] = []
         with self.lock:
             pids = list(self.stress_state.get("pids") or [])
             target_name = self.stress_state.get("target_name")
+            was_active = bool(self.stress_state.get("active") or had_local or pids)
             self.stress_state["active"] = False
             self.stress_state["pids"] = []
+            if was_active:
+                self.stress_state["phase"] = "stopped"
+
+        if not self.cfg.demo and platform.system() != "Windows" and not was_active:
+            cap = caps["dual_stress"]
+            return {
+                "ok": False,
+                "status": "blocked",
+                "message_zh": cap["reason_zh"],
+                "message_en": cap["reason_en"],
+            }
 
         if platform.system() == "Windows" and not self.cfg.demo:
             ps = (
@@ -2979,17 +3570,126 @@ class SparkState:
             except Exception:
                 pass
 
+        with self.lock:
+            snap = dict(self.stress_state)
+        self.broker.publish("stress_updated", snap)
         detail = f"（已结束：{', '.join(stopped_items)}）" if stopped_items else (f"（已停止 {target_name}）" if target_name else "")
         return {
             "ok": True,
             "status": "completed",
             "message_zh": f"已停止双烤与受控工具进程{detail}，GPU 将回落至待命状态。",
-            "message_en": f"Stopped stress test & managed tools.",
+            "message_en": "Stopped stress test & managed tools.",
         }
 
     # ------------------------------------------------------------------
     # On-Demand Token / TTFT Probe (Supports both Ollama & llama.cpp GGUF)
     # ------------------------------------------------------------------
+    def _probe_inference_via_ssh(self, model: str, *, model_overridden: bool = False) -> dict[str, Any]:
+        """Probes RTX local Ollama (http://127.0.0.1:11434) over the dedicated SSH execution channel."""
+        assert self.ssh_exec_ch is not None
+        clean_model = str(model or "").strip()
+        if not clean_model or not _SSH_PROBE_MODEL_RE.match(clean_model):
+            dz = "拒绝测速：模型名称包含不允许的字符（仅允许 [A-Za-z0-9._:/@+-]）"
+            de = "Refused to probe: model name contains disallowed characters (allowed: [A-Za-z0-9._:/@+-])"
+            with self.lock:
+                self.inference.update(
+                    {
+                        "last_probe_at": utc_now_iso(),
+                        "last_probe_mode": "on_demand",
+                        "probe_via": "ssh_exec",
+                        "status": "error",
+                        "error_kind": "invalid_model",
+                        "diagnosis_zh": dz,
+                        "diagnosis_en": de,
+                        "recommendation_zh": "请使用仅包含字母、数字及 ._:/@+- 的合法模型名后重试。",
+                        "recommendation_en": "Provide a valid model identifier containing only [A-Za-z0-9._:/@+-].",
+                    }
+                )
+                result = dict(self.inference)
+            self.broker.publish("inference_probe", result)
+            return result
+
+        quoted_model = ps_single_quote(clean_model)
+        override_flag = "$true" if model_overridden else "$false"
+        ps = (
+            "$ErrorActionPreference = 'Stop'; "
+            f"$reqModel = {quoted_model}; "
+            f"$override = {override_flag}; "
+            "if (-not $override) { "
+            "  try { "
+            "    $tags = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -Method Get -TimeoutSec 5; "
+            "    $names = @($tags.models | ForEach-Object { $_.name } | Where-Object { $_ }); "
+            "    if ($names.Count -gt 0 -and ($names -notcontains $reqModel)) { $reqModel = [string]$names[0] } "
+            "  } catch {} "
+            "}; "
+            "$payload = ([ordered]@{ "
+            "  model = $reqModel; "
+            "  prompt = 'Reply with OK.'; "
+            "  stream = $false; "
+            "  keep_alive = '5m'; "
+            "  options = [ordered]@{ num_predict = 12; temperature = 0 } "
+            "} | ConvertTo-Json -Compress); "
+            "$sw = [System.Diagnostics.Stopwatch]::StartNew(); "
+            "$resp = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/generate' -Method Post -ContentType 'application/json' -Body $payload -TimeoutSec 45; "
+            "$sw.Stop(); "
+            "$evalCount = if ($resp.eval_count) { [int]$resp.eval_count } else { 1 }; "
+            "$evalNs = if ($resp.eval_duration) { [double]$resp.eval_duration } else { 0.0 }; "
+            "$loadNs = if ($resp.load_duration) { [double]$resp.load_duration } else { 0.0 }; "
+            "$promptNs = if ($resp.prompt_eval_duration) { [double]$resp.prompt_eval_duration } else { 0.0 }; "
+            "$ttftMs = if (($loadNs + $promptNs) -gt 0) { [int][math]::Round(($loadNs + $promptNs) / 1000000.0) } else { [int]$sw.ElapsedMilliseconds }; "
+            "$tps = if ($evalNs -gt 0) { [math]::Round($evalCount / ($evalNs / 1000000000.0), 1) } else { [math]::Round($evalCount / [math]::Max(0.05, $sw.Elapsed.TotalSeconds), 1) }; "
+            "[ordered]@{ ok = $true; model = $reqModel; ttft_ms = $ttftMs; tokens_per_sec = $tps; elapsed_ms = [int]$sw.ElapsedMilliseconds } | ConvertTo-Json -Compress"
+        )
+        obj, res = self.ssh_exec_ch.run_powershell_json(ps, timeout=50)
+        if res.ok and isinstance(obj, dict) and obj.get("ttft_ms") is not None:
+            probed_model = str(obj.get("model") or model)
+            ttft_ms = int(round(float(obj["ttft_ms"])))
+            tps = round(float(obj.get("tokens_per_sec") or 0.0), 1)
+            with self.lock:
+                eval_res = self._record_model_run(probed_model, ttft_ms=ttft_ms, tps=tps)
+                self.inference.update(
+                    {
+                        "last_probe_at": utc_now_iso(),
+                        "last_probe_mode": "on_demand",
+                        "probe_via": "ssh_exec",
+                        "error_kind": None,
+                        **eval_res,
+                    }
+                )
+                result = dict(self.inference)
+            self.broker.publish("inference_probe", result)
+            return result
+
+        detail = ""
+        if isinstance(obj, dict) and obj.get("error"):
+            detail = str(obj["error"])[:140]
+        elif res.stderr.strip():
+            detail = res.stderr.strip()[:140]
+        if res.error_kind and res.error_kind != "exec_failed" and res.hint_zh:
+            dz = res.hint_zh
+            de = res.hint_en or res.hint_zh
+        else:
+            suffix = f"：{detail}" if detail else ""
+            dz = f"经 SSH 测速 RTX 本机 Ollama 失败（{model}）{suffix}"
+            de = f"SSH probe of RTX local Ollama failed ({model})" + (f": {detail}" if detail else "")
+        with self.lock:
+            self.inference.update(
+                {
+                    "last_probe_at": utc_now_iso(),
+                    "last_probe_mode": "on_demand",
+                    "probe_via": "ssh_exec",
+                    "status": "offline",
+                    "error_kind": res.error_kind,
+                    "diagnosis_zh": dz,
+                    "diagnosis_en": de,
+                    "recommendation_zh": "请确认 RTX 本机 Ollama 正在监听 127.0.0.1:11434，且 SSH 执行通道可达。",
+                    "recommendation_en": "Ensure Ollama is listening on 127.0.0.1:11434 on RTX and SSH exec channel is reachable.",
+                }
+            )
+            result = dict(self.inference)
+        self.broker.publish("inference_probe", result)
+        return result
+
     def run_inference_probe(self, model_override: str | None = None) -> dict[str, Any]:
         target_model = model_override or self.resolve_target_model()
         if self.cfg.demo:
@@ -3010,9 +3710,28 @@ class SparkState:
             self.broker.publish("inference_probe", result)
             return result
 
+        probe_cap = self.current_capabilities()["inference_probe"]
+        if not probe_cap["available"]:
+            with self.lock:
+                self.inference.update(
+                    {
+                        "last_probe_at": utc_now_iso(),
+                        "last_probe_mode": "on_demand",
+                        "status": "blocked",
+                        "diagnosis_zh": probe_cap["reason_zh"],
+                        "diagnosis_en": probe_cap["reason_en"],
+                    }
+                )
+                result = dict(self.inference)
+            self.broker.publish("inference_probe", result)
+            return result
+
         entry = self._find_model_entry(target_model)
         backend = str((entry or {}).get("backend") or "ollama")
         model = str((entry or {}).get("name") or target_model)
+
+        if backend != "cloud_api" and probe_cap.get("via") == "ssh_exec" and self.ssh_exec_ch is not None:
+            return self._probe_inference_via_ssh(model, model_overridden=bool(model_override))
 
         self._refresh_passive_inference_real()
         t0 = time.perf_counter()
@@ -3207,21 +3926,40 @@ class SparkState:
 
             if can_auto:
                 now_dt = datetime.datetime.now(datetime.timezone.utc)
-                req["status"] = "auto_approved"
-                req["auto_approved"] = True
+                svc = self._apply_todesk_state(enabled=True, client=tool)
                 req["decided_at"] = now_dt.isoformat(timespec="seconds")
-                req["expires_at"] = (now_dt + datetime.timedelta(minutes=ttl)).isoformat(timespec="seconds")
-                self._apply_todesk_state(enabled=True, client=tool)
-                self.access_requests[req["id"]] = req
-                self._save_access_request(req)
-                self.add_notification(
-                    level="subtle",
-                    kind="access_auto_approved",
-                    title_zh=f"已自动放行 {tool}（{ttl} 分钟）",
-                    title_en=f"Auto-approved {tool} ({ttl}m)",
-                    body_zh=f"白名单设备 {requester} 已接入，到期自动收回，可随时在组件内断开。",
-                    body_en=f"Whitelisted {requester_en} granted temporary access; auto-revokes on expiry.",
-                )
+                req["service_applied"] = svc["applied"]
+                req["service_returncode"] = svc["returncode"]
+                req["service_message_zh"] = svc["message_zh"]
+                req["service_message_en"] = svc["message_en"]
+                if svc["ok"]:
+                    req["status"] = "auto_approved"
+                    req["auto_approved"] = True
+                    req["expires_at"] = (now_dt + datetime.timedelta(minutes=ttl)).isoformat(timespec="seconds")
+                    self.access_requests[req["id"]] = req
+                    self._save_access_request(req)
+                    self.add_notification(
+                        level="subtle",
+                        kind="access_auto_approved",
+                        title_zh=f"已自动放行 {tool}（{ttl} 分钟）",
+                        title_en=f"Auto-approved {tool} ({ttl}m)",
+                        body_zh=f"白名单设备 {requester} 已接入，到期自动收回，可随时在组件内断开。",
+                        body_en=f"Whitelisted {requester_en} granted temporary access; auto-revokes on expiry.",
+                    )
+                else:
+                    req["status"] = "failed"
+                    req["auto_approved"] = False
+                    req["error"] = svc.get("error")
+                    self.access_requests[req["id"]] = req
+                    self._save_access_request(req)
+                    self.add_notification(
+                        level="alert",
+                        kind="access_failed",
+                        title_zh=f"{tool} 自动放行失败",
+                        title_en=f"Auto-approve {tool} failed",
+                        body_zh=svc["message_zh"],
+                        body_en=svc["message_en"],
+                    )
             else:
                 self.access_requests[req["id"]] = req
                 self._save_access_request(req)
@@ -3244,75 +3982,173 @@ class SparkState:
             if action == "approve":
                 ttl = max(5, min(240, int(ttl_minutes or req.get("ttl_minutes") or 30)))
                 req["ttl_minutes"] = ttl
-                req["status"] = "approved"
                 req["decided_at"] = now_dt.isoformat(timespec="seconds")
-                req["expires_at"] = (now_dt + datetime.timedelta(minutes=ttl)).isoformat(timespec="seconds")
-                self._apply_todesk_state(enabled=True, client=req["tool"])
-                self._save_access_request(req)
-                self.add_notification(
-                    level="subtle",
-                    kind="access_approved",
-                    title_zh=f"已放行 {req['tool']}（{ttl} 分钟）",
-                    title_en=f"Approved {req['tool']} ({ttl}m)",
-                    body_zh=f"已准备虚拟桌面并放行 {req['requester']}，到期自动收回。",
-                    body_en=f"Virtual desktop ready; granted {req['requester_en']} for {ttl}m.",
-                )
+                svc = self._apply_todesk_state(enabled=True, client=req["tool"])
+                req["service_applied"] = svc["applied"]
+                req["service_returncode"] = svc["returncode"]
+                req["service_message_zh"] = svc["message_zh"]
+                req["service_message_en"] = svc["message_en"]
+                if svc["ok"]:
+                    req["status"] = "approved"
+                    req["expires_at"] = (now_dt + datetime.timedelta(minutes=ttl)).isoformat(timespec="seconds")
+                    req.pop("error", None)
+                    self._save_access_request(req)
+                    self.add_notification(
+                        level="subtle",
+                        kind="access_approved",
+                        title_zh=f"已放行 {req['tool']}（{ttl} 分钟）",
+                        title_en=f"Approved {req['tool']} ({ttl}m)",
+                        body_zh=f"{svc['message_zh']}；已放行 {req['requester']}，到期自动收回。",
+                        body_en=f"{svc['message_en']}; granted {req['requester_en']} for {ttl}m.",
+                    )
+                else:
+                    req["status"] = "failed"
+                    req["expires_at"] = None
+                    req["error"] = svc.get("error")
+                    self._save_access_request(req)
+                    self.add_notification(
+                        level="alert",
+                        kind="access_failed",
+                        title_zh=f"{req['tool']} 放行失败",
+                        title_en=f"Failed to approve {req['tool']}",
+                        body_zh=svc["message_zh"],
+                        body_en=svc["message_en"],
+                    )
             elif action == "reject":
                 req["status"] = "rejected"
                 req["decided_at"] = now_dt.isoformat(timespec="seconds")
                 self._save_access_request(req)
                 self.broker.publish("access_rejected", req)
             elif action == "revoke":
-                req["status"] = "revoked"
                 req["decided_at"] = now_dt.isoformat(timespec="seconds")
-                self._apply_todesk_state(enabled=False, client=None)
-                self._save_access_request(req)
-                self.add_notification(
-                    level="subtle",
-                    kind="access_revoked",
-                    title_zh=f"已收回 {req['tool']} 放行权限",
-                    title_en=f"Revoked {req['tool']} access",
-                    body_zh=f"已关闭 {req['requester']} 的临时接入通道。",
-                    body_en=f"Closed temporary session for {req['requester_en']}.",
-                )
+                svc = self._apply_todesk_state(enabled=False, client=None)
+                req["service_applied"] = svc["applied"]
+                req["service_returncode"] = svc["returncode"]
+                req["service_message_zh"] = svc["message_zh"]
+                req["service_message_en"] = svc["message_en"]
+                if svc["ok"]:
+                    req["status"] = "revoked"
+                    req.pop("error", None)
+                    self._save_access_request(req)
+                    self.add_notification(
+                        level="subtle",
+                        kind="access_revoked",
+                        title_zh=f"已收回 {req['tool']} 放行权限",
+                        title_en=f"Revoked {req['tool']} access",
+                        body_zh=f"已关闭 {req['requester']} 的临时接入通道（{svc['message_zh']}）。",
+                        body_en=f"Closed temporary session for {req['requester_en']} ({svc['message_en']}).",
+                    )
+                else:
+                    req["status"] = "failed"
+                    req["error"] = svc.get("error")
+                    self._save_access_request(req)
+                    self.add_notification(
+                        level="alert",
+                        kind="access_revoke_failed",
+                        title_zh=f"{req['tool']} 停止服务失败",
+                        title_en=f"Failed to stop {req['tool']} service",
+                        body_zh=svc["message_zh"],
+                        body_en=svc["message_en"],
+                    )
             return dict(req)
 
-    def _apply_todesk_state(self, enabled: bool, client: str | None) -> None:
-        # Update virtual desktop & remote collaboration visibility
-        self.virtual_desktop["remote_control_active"] = enabled
-        self.virtual_desktop["remote_client"] = client if enabled else None
-        self.virtual_desktop["remote_since"] = utc_now_iso() if enabled else None
-        self.virtual_desktop["session_state"] = "remote_active" if enabled else "headless_ready"
-        if enabled:
-            self.virtual_desktop["display_ready"] = True
+    def _apply_todesk_state(self, enabled: bool, client: str | None) -> dict[str, Any]:
+        """Applies ToDesk service state and returns the real execution result (never fakes success)."""
+        if self.cfg.demo:
+            self.virtual_desktop["remote_control_active"] = enabled
+            self.virtual_desktop["remote_client"] = client if enabled else None
+            self.virtual_desktop["remote_since"] = utc_now_iso() if enabled else None
+            self.virtual_desktop["session_state"] = "remote_active" if enabled else "headless_ready"
+            res: dict[str, Any] = {
+                "ok": True,
+                "applied": True,
+                "returncode": 0,
+                "error": None,
+                "message_zh": f"[演示] 已{'启动' if enabled else '停止'} ToDesk 临时放行通道",
+                "message_en": f"[Demo] ToDesk access {'enabled' if enabled else 'disabled'}",
+            }
+            self.virtual_desktop["todesk_service_result"] = res
+            return res
 
-        # Safe allowlisted Windows service control (only when explicitly opted-in on Windows)
-        if platform.system() == "Windows" and self.cfg.allow_system_control:
-            cmd = ["sc.exe", "start" if enabled else "stop", "ToDesk_Service"]
-            try:
-                subprocess.run(cmd, capture_output=True, text=True, timeout=6)
-            except Exception:
-                pass
+        cap = self.current_capabilities()["todesk_service"]
+        if not cap["available"]:
+            res = {
+                "ok": False,
+                "applied": False,
+                "returncode": None,
+                "error": "todesk_control_unavailable",
+                "message_zh": cap["reason_zh"],
+                "message_en": cap["reason_en"],
+            }
+            self.virtual_desktop["todesk_service_result"] = res
+            return res
+
+        cmd = ["sc.exe", "start" if enabled else "stop", "ToDesk_Service"]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=6)
+            rc = proc.returncode
+            out = ((proc.stdout or "") + " " + (proc.stderr or "")).strip()
+            # Windows sc.exe: 0=ok, 1056=service already running (start), 1062=service not started (stop)
+            ok = rc == 0 or (enabled and rc == 1056) or ((not enabled) and rc == 1062)
+            if ok:
+                # Service startup does not confirm a remote connection.
+                self.virtual_desktop["remote_control_active"] = None
+                res = {
+                    "ok": True,
+                    "applied": True,
+                    "returncode": rc,
+                    "error": None,
+                    "message_zh": f"ToDesk_Service 已{'启动' if enabled else '停止'}（exit {rc}）",
+                    "message_en": f"ToDesk_Service {'started' if enabled else 'stopped'} (exit {rc})",
+                }
+            else:
+                detail = out[:160] or f"sc.exe exit {rc}"
+                admin_hint = (
+                    "（权限不足，请以管理员权限运行守护进程）"
+                    if rc == 5 or "Access is denied" in out or "拒绝访问" in out
+                    else ""
+                )
+                res = {
+                    "ok": False,
+                    "applied": False,
+                    "returncode": rc,
+                    "error": "service_control_failed",
+                    "message_zh": f"ToDesk_Service {'启动' if enabled else '停止'}失败（exit {rc}）：{detail}{admin_hint}",
+                    "message_en": f"ToDesk_Service {'start' if enabled else 'stop'} failed (exit {rc}): {detail}",
+                }
+        except Exception as exc:
+            res = {
+                "ok": False,
+                "applied": False,
+                "returncode": -1,
+                "error": type(exc).__name__,
+                "message_zh": f"ToDesk_Service {'启动' if enabled else '停止'}异常：{exc}",
+                "message_en": f"ToDesk_Service {'start' if enabled else 'stop'} error: {exc}",
+            }
+        self.virtual_desktop["todesk_service_result"] = res
+        return res
+
+    def _desktop_blocked(self, capability="virtual_desktop"):
+        cap = self.current_capabilities()[capability]
+        return dict(ok=False, status="blocked", error="needs_rtx_deploy",
+                    message_zh=cap["reason_zh"], message_en=cap["reason_en"])
 
     def prepare_virtual_desktop(self, resolution: str = "1920x1080@60Hz") -> dict[str, Any]:
+        started = time.perf_counter()
         if not self.cfg.demo:
-            if platform.system() != "Windows":
+            if self._runtime_mode() != "local_windows":
                 with self.lock:
-                    snap = dict(self.virtual_desktop)
-                    snap["ok"] = False
-                    snap["error"] = "needs_rtx_deploy"
-                    snap["message_zh"] = "当前为 Mac 只读监测模式，需部署到 Windows RTX 后才能操作虚拟桌面"
-                    snap["message_en"] = "Mac read-only monitor mode; deploy daemon to Windows RTX to manage virtual desktop"
-                return snap
-            # On real Windows, re-probe actual Win32_VideoController status rather than faking ready=True
-            self._refresh_virtual_desktop_real()
-            with self.lock:
-                snap = dict(self.virtual_desktop)
-                snap["ok"] = bool(snap.get("display_ready"))
-                if not snap["ok"]:
-                    snap["error"] = "no_active_display"
-                    snap["message_zh"] = "未检测到已激活的显示输出或虚拟显卡驱动"
-                    snap["message_en"] = "No active physical or virtual display output detected"
+                    return dict(self.virtual_desktop, **self._desktop_blocked())
+            with self._desktop_lock:
+                report = desktop_win.probe_desktop(verify_capture=True)
+                frame = report.pop("frame", None)
+                self._record_desktop_probe(report, frame)
+                shot = self._register_screenshot(frame, started) if frame else None
+                with self.lock:
+                    snap = dict(self.virtual_desktop, frame=shot)
+                if shot and not shot["ok"]:
+                    snap.update(shot)
+            snap["duration_ms"] = round((time.perf_counter() - started) * 1000)
             self.broker.publish("virtual_desktop_updated", snap)
             return snap
 
@@ -3323,123 +4159,69 @@ class SparkState:
                 self.virtual_desktop["session_state"] = "headless_ready"
             self.virtual_desktop["checked_at"] = utc_now_iso()
             snap = dict(self.virtual_desktop)
-            snap["ok"] = True
+            snap.update(ok=True, duration_ms=round((time.perf_counter() - started) * 1000))
         self.broker.publish("virtual_desktop_updated", snap)
         return snap
 
     def capture_virtual_desktop_screenshot(self) -> dict[str, Any]:
-        """Captures the real Windows virtual desktop frame; never fabricates a demo PNG in real mode."""
+        started = time.perf_counter()
+        with self._desktop_lock:
+            if self.cfg.demo:
+                return self._register_screenshot(None, started)
+            if self._runtime_mode() != "local_windows":
+                return dict(self._desktop_blocked("desktop_screenshot"), url=None, duration_ms=0)
+            try:
+                frame = desktop_win.capture_frame()
+            except desktop_win.DesktopError as exc:
+                return dict(self._capture_error(exc), url=None,
+                            duration_ms=round((time.perf_counter() - started) * 1000))
+            self._record_frame(frame)
+            return self._register_screenshot(frame, started)
+
+    def _capture_error(self, exc):
+        result = dict(ok=False, status=exc.code, error=exc.code, message_zh=str(exc))
+        # A failed refresh must not retain a previous session's readiness.
+        report = desktop_win.probe_desktop()
+        report.update(result, capture_ready=None if exc.code == "session_unknown" else False)
+        report["checks"]["capture"] = {
+            "status": "unknown" if exc.code == "session_unknown" else "fail",
+            "message_zh": str(exc),
+        }
+        self._record_desktop_probe(report)
+        return result
+
+    def _record_frame(self, frame):
+        with self.lock:
+            self.virtual_desktop.update(
+                ok=True, status="verified", error=None, message_zh="已获取桌面画面",
+                display_ready=True, capture_ready=True, input_ready=None,
+                frame_id=frame.frame_id, captured_at=frame.captured_at,
+                geometry_id=frame.geometry_id, session_id=frame.session_id,
+                session_state="active", session_locked=False, checked_at=utc_now_iso(),
+                resolution=f"{frame.bounds.width}x{frame.bounds.height}",
+                checks={
+                    "interactive_session": {"status": "pass", "message_zh": "当前用户会话处于活动状态"},
+                    "input_desktop": {"status": "pass", "message_zh": "可以访问当前桌面"},
+                    "dpi": {"status": "pass", "message_zh": "已使用物理像素坐标"},
+                    "display": {"status": "pass", "message_zh": "检测到有效显示区域"},
+                    "capture": {"status": "pass", "message_zh": "已获取桌面画面"},
+                    "input_permission": {"status": "unknown", "message_zh": "点击前检查权限"},
+                },
+            )
+
+    def _register_screenshot(self, frame, t0):
         shot_id = f"shot_{uuid.uuid4().hex[:8]}"
         filename = f"{shot_id}.png"
         out_path = os.path.join(self.screenshots_dir, filename)
-        t0 = time.perf_counter()
-        source = "virtual_desktop"
-        error_msg = None
-
-        if self.cfg.demo:
-            source = "demo_virtual_desktop"
-            _generate_demo_desktop_png(out_path)
-        elif platform.system() != "Windows":
-            duration_ms = round((time.perf_counter() - t0) * 1000)
-            return {
-                "ok": False,
-                "id": shot_id,
-                "url": None,
-                "resolution": self.virtual_desktop.get("resolution", "Headless (SSH)"),
-                "source": "unavailable_read_only_bridge",
-                "size_bytes": 0,
-                "duration_ms": duration_ms,
-                "error": "needs_rtx_deploy",
-                "message_zh": "当前为 Mac 只读 SSH 监测模式，需部署到 Windows RTX 才能截取真实桌面画面",
-                "message_en": "Mac read-only SSH monitor mode; deploy daemon to Windows RTX for real desktop capture",
-                "captured_at": utc_now_iso(),
-            }
-        else:
-            ps = (
-                "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
-                "$b = [System.Windows.Forms.SystemInformation]::VirtualScreen; "
-                "if ($b.Width -le 0 -or $b.Height -le 0) { throw 'No active virtual screen bounds' }; "
-                "$bmp = New-Object System.Drawing.Bitmap $b.Width,$b.Height; "
-                "$g = [System.Drawing.Graphics]::FromImage($bmp); "
-                "$g.CopyFromScreen($b.Left,$b.Top,0,0,$bmp.Size); "
-                "$nonBlack = 0; $sx = [Math]::Max(1, [int]($b.Width / 16)); $sy = [Math]::Max(1, [int]($b.Height / 16)); "
-                "for ($x = [int]($sx/2); $x -lt $b.Width -and $nonBlack -eq 0; $x += $sx) { "
-                "  for ($y = [int]($sy/2); $y -lt $b.Height -and $nonBlack -eq 0; $y += $sy) { "
-                "    $c = $bmp.GetPixel($x, $y); "
-                "    if (([int]$c.R + [int]$c.G + [int]$c.B) -gt 12) { $nonBlack++ } "
-                "  } "
-                "}; "
-                "if ($nonBlack -eq 0) { "
-                "  Write-Output (\"BLANK_BLACK|$($b.Width)x$($b.Height)\"); "
-                "} else { "
-                f"  $bmp.Save('{out_path}',[System.Drawing.Imaging.ImageFormat]::Png); "
-                "  Write-Output (\"OK|$($b.Width)x$($b.Height)\"); "
-                "}; "
-                "$g.Dispose(); $bmp.Dispose()"
-            )
-            captured_res = None
-            blank_black_res = None
-            try:
-                proc = subprocess.run(
-                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
-                    capture_output=True,
-                    text=True,
-                    timeout=8,
-                )
-                lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
-                last_line = lines[-1] if lines else ""
-                if proc.returncode == 0 and last_line.startswith("BLANK_BLACK|"):
-                    blank_black_res = last_line.split("|", 1)[1]
-                elif proc.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 0:
-                    captured_res = last_line.split("|", 1)[1] if "|" in last_line else (last_line or None)
-                else:
-                    error_msg = (proc.stderr or "Windows desktop session unavailable or locked").strip()
-            except Exception as exc:
-                error_msg = str(exc)
-
-            if blank_black_res:
-                try:
-                    if os.path.exists(out_path):
-                        os.remove(out_path)
-                except OSError:
-                    pass
-                with self.lock:
-                    self.virtual_desktop["session_state"] = "locked"
-                    self.virtual_desktop["latest_screenshot"] = None
-                duration_ms = round((time.perf_counter() - t0) * 1000)
-                return {
-                    "ok": False,
-                    "id": shot_id,
-                    "url": None,
-                    "resolution": blank_black_res,
-                    "source": "blank_black_frame",
-                    "size_bytes": 0,
-                    "duration_ms": duration_ms,
-                    "error": "screen_locked_or_blank",
-                    "message_zh": f"检测到纯黑画面（{blank_black_res}）：Windows 当前处于锁屏或无显示器断开会话，桌面暂停渲染。解锁会话或接入虚拟屏/显卡欺骗器后即可回传真实画面。",
-                    "message_en": f"Blank black frame ({blank_black_res}): Windows session is locked or headless without active display rendering. Unlock session or attach a virtual display / dummy plug.",
-                    "captured_at": utc_now_iso(),
-                }
-
-            if error_msg or not os.path.exists(out_path):
-                duration_ms = round((time.perf_counter() - t0) * 1000)
-                return {
-                    "ok": False,
-                    "id": shot_id,
-                    "url": None,
-                    "resolution": self.virtual_desktop.get("resolution", "Headless"),
-                    "source": "capture_failed",
-                    "size_bytes": 0,
-                    "duration_ms": duration_ms,
-                    "error": error_msg or "capture_failed",
-                    "message_zh": f"真实桌面截屏失败（可能处于锁屏或非交互会话）：{(error_msg or '')[:80]}",
-                    "message_en": f"Real desktop capture failed (session may be locked/non-interactive): {(error_msg or '')[:80]}",
-                    "captured_at": utc_now_iso(),
-                }
-            if captured_res:
-                with self.lock:
-                    self.virtual_desktop["resolution"] = captured_res
-                    self.virtual_desktop["display_ready"] = True
+        source = "demo_virtual_desktop" if frame is None else "virtual_desktop"
+        try:
+            if frame is None:
+                _generate_demo_desktop_png(out_path)
+            else:
+                Path(out_path).write_bytes(frame.data)
+        except OSError as exc:
+            return dict(ok=False, error="save_failed", message_zh="无法保存截图", message_en=str(exc),
+                        duration_ms=round((time.perf_counter() - t0) * 1000), url=None)
 
         duration_ms = round((time.perf_counter() - t0) * 1000)
         size_bytes = os.path.getsize(out_path) if os.path.exists(out_path) else 0
@@ -3453,13 +4235,15 @@ class SparkState:
             "source": source,
             "size_bytes": size_bytes,
             "duration_ms": duration_ms,
-            "error": error_msg,
-            "captured_at": utc_now_iso(),
+            "error": None,
+            "frame_id": frame.frame_id if frame else shot_id,
+            "captured_at": frame.captured_at if frame else utc_now_iso(),
         }
         with self.lock:
             self.screenshots[filename] = meta
             self.virtual_desktop["latest_screenshot"] = {
                 "id": shot_id,
+                "frame_id": meta["frame_id"],
                 "url": meta["url"],
                 "resolution": meta["resolution"],
                 "captured_at": meta["captured_at"],
@@ -3477,110 +4261,40 @@ class SparkState:
         self.broker.publish("desktop_screenshot", meta)
         return meta
 
-    def capture_live_frame_jpeg(self, max_width: int = 960, quality: int = 72) -> tuple[int, str, bytes | dict[str, Any]]:
-        """Fast scaled JPEG frame capture for live interactive remote desktop viewing."""
-        max_width = max(320, min(1920, int(max_width)))
-        quality = max(35, min(92, int(quality)))
-        if self.cfg.demo:
-            demo_path = os.path.join(self.screenshots_dir, "demo_live_frame.png")
-            _generate_demo_desktop_png(demo_path, width=640, height=360)
-            with open(demo_path, "rb") as f:
-                return 200, "image/png", f.read()
-
-        if platform.system() != "Windows":
-            return 409, "application/json", {
-                "ok": False,
-                "error": "needs_rtx_deploy",
-                "message_zh": "需在 Windows RTX 端运行才能回传实时虚拟桌面画面",
-                "message_en": "Run daemon on Windows RTX to stream live virtual desktop frames",
-            }
-
-        frame_path = os.path.join(self.screenshots_dir, "live_frame.jpg")
-        ps = (
-            "try { "
-            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
-            "$b = [System.Windows.Forms.SystemInformation]::VirtualScreen; "
-            "if ($b.Width -le 0 -or $b.Height -le 0) { Write-Output 'BLANK_BLACK|0x0'; exit 0 }; "
-            "$bmp = New-Object System.Drawing.Bitmap $b.Width,$b.Height; "
-            "$g = [System.Drawing.Graphics]::FromImage($bmp); "
-            "$g.CopyFromScreen($b.Left,$b.Top,0,0,$bmp.Size); "
-            "$nonBlack = 0; $sx = [Math]::Max(1, [int]($b.Width / 16)); $sy = [Math]::Max(1, [int]($b.Height / 16)); "
-            "for ($x = [int]($sx/2); $x -lt $b.Width -and $nonBlack -eq 0; $x += $sx) { "
-            "  for ($y = [int]($sy/2); $y -lt $b.Height -and $nonBlack -eq 0; $y += $sy) { "
-            "    $c = $bmp.GetPixel($x, $y); "
-            "    if (([int]$c.R + [int]$c.G + [int]$c.B) -gt 12) { $nonBlack++ } "
-            "  } "
-            "}; "
-            "if ($nonBlack -eq 0) { "
-            "  Write-Output (\"BLANK_BLACK|$($b.Width)x$($b.Height)\"); "
-            "} else { "
-            f"  $tw = [Math]::Min($b.Width, {max_width}); "
-            "  $th = [Math]::Max(1, [int]($b.Height * ($tw / [double]$b.Width))); "
-            "  $outBmp = New-Object System.Drawing.Bitmap $tw,$th; "
-            "  $og = [System.Drawing.Graphics]::FromImage($outBmp); "
-            "  $og.DrawImage($bmp, 0, 0, $tw, $th); "
-            f"  $outBmp.Save('{frame_path}', [System.Drawing.Imaging.ImageFormat]::Jpeg); "
-            "  $og.Dispose(); $outBmp.Dispose(); "
-            "  Write-Output (\"OK|$($b.Width)x$($b.Height)\"); "
-            "}; "
-            "$g.Dispose(); $bmp.Dispose() "
-            "} catch { Write-Output ('ERR|' + $_.Exception.Message) }"
-        )
-        try:
-            proc = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=6,
-            )
-            lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
-            last_line = lines[-1] if lines else ""
-            if last_line.startswith("BLANK_BLACK|"):
-                res_str = last_line.split("|", 1)[1]
+    def capture_live_frame_png(self, max_width: int = 960):
+        with self._desktop_lock:
+            if self.cfg.demo:
+                path = os.path.join(self.screenshots_dir, "demo_live_frame.png")
+                _generate_demo_desktop_png(path, width=640, height=360)
+                info = dict(frame_id=uuid.uuid4().hex, captured_at=utc_now_iso())
                 with self.lock:
-                    self.virtual_desktop["session_state"] = "locked"
-                return 409, "application/json", {
-                    "ok": False,
-                    "error": "screen_locked_or_blank",
-                    "resolution": res_str,
-                    "message_zh": f"RTX 当前处于无显示/锁屏会话（{res_str} 纯黑帧）。请点下方「唤起远程桌面 (RDP)」或「打开 ToDesk」解锁唤醒画面后，即可实时浏览并点击操控。",
-                    "message_en": f"RTX session is locked/headless ({res_str} blank frame). Connect via RDP or ToDesk to unlock live rendering.",
-                }
-            if last_line.startswith("ERR|"):
-                err_detail = last_line.split("|", 1)[1].strip()
-                if any(k in err_detail.lower() for k in ("handle is invalid", "句柄无效", "access is denied", "拒绝访问")):
-                    with self.lock:
-                        self.virtual_desktop["session_state"] = "locked"
-                    return 409, "application/json", {
-                        "ok": False,
-                        "error": "screen_locked_or_blank",
-                        "message_zh": "RTX 当前处于锁屏或非活动桌面会话，Windows 暂时禁止桌面抓屏。请点下方「唤起远程桌面 (RDP)」或「打开 ToDesk」解锁后即可实时操控。",
-                        "message_en": "Windows desktop session is locked; unlock via RDP or ToDesk for live control.",
-                    }
-                return 409, "application/json", {"ok": False, "error": "capture_failed", "message_zh": f"实时画面采集失败：{err_detail[:120]}", "message_en": err_detail[:120]}
-            if proc.returncode == 0 and os.path.exists(frame_path) and os.path.getsize(frame_path) > 0:
-                if "|" in last_line:
-                    with self.lock:
-                        self.virtual_desktop["resolution"] = last_line.split("|", 1)[1]
-                        self.virtual_desktop["display_ready"] = True
-                        self.virtual_desktop["session_state"] = "active"
-                with open(frame_path, "rb") as f:
-                    return 200, "image/jpeg", f.read()
-            err = (proc.stderr or proc.stdout or "frame capture failed").strip()[:120]
-            return 409, "application/json", {"ok": False, "error": "capture_failed", "message_zh": f"实时画面采集失败：{err}", "message_en": err}
-        except Exception as exc:
-            return 409, "application/json", {"ok": False, "error": str(exc), "message_zh": f"实时画面采集异常：{exc}", "message_en": str(exc)}
+                    self.virtual_desktop.update(info)
+                return Path(path).read_bytes(), info
+            if self._runtime_mode() != "local_windows":
+                return None, self._desktop_blocked("desktop_screenshot")
+            try:
+                frame = desktop_win.capture_frame(max_width=max(320, min(1920, max_width)))
+            except desktop_win.DesktopError as exc:
+                return None, self._capture_error(exc)
+            self._record_frame(frame)
+            return frame.data, dict(frame_id=frame.frame_id, captured_at=frame.captured_at)
+
 
     def inject_virtual_desktop_input(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Controlled remote click / double-click / right-click / type / key / scroll / wake for interactive virtual desktop."""
         action = str(payload.get("action") or "").strip().lower()
         allowed_actions = {"click", "double_click", "right_click", "type", "key", "scroll", "wake"}
         if action not in allowed_actions:
             return {"ok": False, "error": "invalid_action", "message_zh": f"不支持的操控动作：{action}", "message_en": f"Unsupported action: {action}"}
 
+        if action in {"type", "key", "scroll", "wake"}:
+            return dict(ok=False, status="blocked", error="experimental_action",
+                        message_zh="这一版暂不支持，已收进实验功能",
+                        message_en="This action is experimental and currently disabled.")
+        if self._runtime_mode() not in ("demo", "local_windows"):
+            return self._desktop_blocked()
         if not self.cfg.allow_exec and not self.cfg.demo:
-            return {"ok": False, "error": "exec_disabled", "message_zh": "未开启受控执行权限（--allow-exec）", "message_en": "Controlled execution disabled"}
+            return dict(ok=False, status="blocked", error="exec_disabled",
+                        message_zh="未开启受控执行权限（--allow-exec）", message_en="Controlled execution disabled")
 
         if self.cfg.demo:
             detail_zh = f"[演示] 已向虚拟桌面发送 {action}"
@@ -3588,125 +4302,12 @@ class SparkState:
                 x = float(payload.get("x") or 0.5)
                 y = float(payload.get("y") or 0.5)
                 detail_zh = f"[演示] 已在虚拟桌面 ({int(x * 100)}%, {int(y * 100)}%) 执行 {action}"
-            elif action == "type":
-                detail_zh = f"[演示] 已输入文字：{str(payload.get('text') or '')[:30]}"
-            elif action == "key":
-                detail_zh = f"[演示] 已发送快捷键：{payload.get('key')}"
             return {"ok": True, "action": action, "message_zh": detail_zh, "message_en": f"[Demo] Sent {action}"}
 
-        if platform.system() != "Windows":
-            return {"ok": False, "error": "windows_only", "message_zh": "仅支持在 Windows RTX 端执行桌面操控", "message_en": "Windows RTX only"}
-
-        win32_header = (
-            "Add-Type -AssemblyName System.Windows.Forms; "
-            "Add-Type -TypeDefinition @'\n"
-            "using System; using System.Runtime.InteropServices;\n"
-            "public static class SparkInput {\n"
-            "  [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y);\n"
-            "  [DllImport(\"user32.dll\")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);\n"
-            "  [DllImport(\"user32.dll\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);\n"
-            "  [DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint esFlags);\n"
-            "}\n'@; "
+        return desktop_win.inject_input(
+            {"action": action, "x": payload.get("x"), "y": payload.get("y")},
+            expected_frame_id=payload.get("frame_id"),
         )
-
-        if action in ("click", "double_click", "right_click"):
-            x_norm = max(0.0, min(1.0, float(payload.get("x") or 0.5)))
-            y_norm = max(0.0, min(1.0, float(payload.get("y") or 0.5)))
-            if action == "right_click":
-                click_ops = "[SparkInput]::mouse_event(0x0008,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 35; [SparkInput]::mouse_event(0x0010,0,0,0,[UIntPtr]::Zero);"
-            elif action == "double_click":
-                click_ops = (
-                    "[SparkInput]::mouse_event(0x0002,0,0,0,[UIntPtr]::Zero); [SparkInput]::mouse_event(0x0004,0,0,0,[UIntPtr]::Zero); "
-                    "Start-Sleep -Milliseconds 70; "
-                    "[SparkInput]::mouse_event(0x0002,0,0,0,[UIntPtr]::Zero); [SparkInput]::mouse_event(0x0004,0,0,0,[UIntPtr]::Zero);"
-                )
-            else:
-                click_ops = "[SparkInput]::mouse_event(0x0002,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 35; [SparkInput]::mouse_event(0x0004,0,0,0,[UIntPtr]::Zero);"
-            ps = (
-                win32_header
-                + "$b = [System.Windows.Forms.SystemInformation]::VirtualScreen; "
-                + f"$px = [int]($b.Left + $b.Width * {x_norm:.5f}); $py = [int]($b.Top + $b.Height * {y_norm:.5f}); "
-                + "[SparkInput]::SetCursorPos($px, $py) | Out-Null; Start-Sleep -Milliseconds 30; "
-                + click_ops
-                + "Write-Output \"CLICK|$px,$py\""
-            )
-            desc_zh = f"已点击桌面 ({int(x_norm * 100)}%, {int(y_norm * 100)}%)"
-        elif action == "scroll":
-            delta = max(-600, min(600, int(payload.get("delta") or -120)))
-            ps = win32_header + f"[SparkInput]::mouse_event(0x0800,0,0,{delta},[UIntPtr]::Zero); Write-Output 'SCROLL_OK'"
-            desc_zh = "已滚动桌面画面"
-        elif action == "wake":
-            ps = (
-                win32_header
-                + "[SparkInput]::SetThreadExecutionState(0x80000003) | Out-Null; "
-                + "[SparkInput]::mouse_event(0x0001,2,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 40; "
-                + "[SparkInput]::mouse_event(0x0001,-2,0,0,[UIntPtr]::Zero); Write-Output 'WAKE_OK'"
-            )
-            desc_zh = "已发送桌面防休眠唤醒信号"
-        elif action == "type":
-            text = str(payload.get("text") or "")
-            if not text:
-                return {"ok": False, "error": "text_required", "message_zh": "请输入要发送的文字", "message_en": "text is required"}
-            press_enter = bool(payload.get("press_enter", True))
-            b64_txt = base64.b64encode(text.encode("utf-8")).decode("ascii")
-            enter_ps = "Start-Sleep -Milliseconds 60; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}');" if press_enter else ""
-            ps = (
-                "Add-Type -AssemblyName System.Windows.Forms; "
-                f"$t = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64_txt}')); "
-                "Set-Clipboard -Value $t; Start-Sleep -Milliseconds 40; "
-                "[System.Windows.Forms.SendKeys]::SendWait('^v'); "
-                + enter_ps
-                + "Write-Output 'TYPE_OK'"
-            )
-            desc_zh = f"已输入文字：{text[:24]}"
-        else:  # key
-            key_name = str(payload.get("key") or "").strip().lower()
-            sendkeys_map = {
-                "enter": "{ENTER}",
-                "esc": "{ESC}",
-                "tab": "{TAB}",
-                "backspace": "{BACKSPACE}",
-                "space": " ",
-                "up": "{UP}",
-                "down": "{DOWN}",
-                "left": "{LEFT}",
-                "right": "{RIGHT}",
-                "ctrl_c": "^c",
-                "ctrl_v": "^v",
-                "alt_tab": "%{TAB}",
-                "alt_f4": "%{F4}",
-            }
-            if key_name == "win":
-                ps = win32_header + "[SparkInput]::keybd_event(0x5B,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 40; [SparkInput]::keybd_event(0x5B,0,2,[UIntPtr]::Zero); Write-Output 'KEY_WIN'"
-            elif key_name == "win_d":
-                ps = (
-                    win32_header
-                    + "[SparkInput]::keybd_event(0x5B,0,0,[UIntPtr]::Zero); [SparkInput]::keybd_event(0x44,0,0,[UIntPtr]::Zero); "
-                    + "Start-Sleep -Milliseconds 40; "
-                    + "[SparkInput]::keybd_event(0x44,0,2,[UIntPtr]::Zero); [SparkInput]::keybd_event(0x5B,0,2,[UIntPtr]::Zero); Write-Output 'KEY_WIND'"
-                )
-            elif key_name in sendkeys_map:
-                sk = sendkeys_map[key_name]
-                ps = f"Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{sk}'); Write-Output 'KEY_OK'"
-            else:
-                return {"ok": False, "error": "invalid_key", "message_zh": f"不支持的快捷键：{key_name}", "message_en": f"Unsupported key: {key_name}"}
-            desc_zh = f"已发送按键：{key_name.upper()}"
-
-        enc_ps = base64.b64encode(ps.encode("utf-16-le")).decode("ascii")
-        try:
-            proc = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", enc_ps],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=8,
-            )
-            if proc.returncode != 0:
-                err = (proc.stderr or proc.stdout or "input failed").strip()[:120]
-                return {"ok": False, "error": "input_failed", "message_zh": f"桌面操控失败：{err}", "message_en": err}
-            return {"ok": True, "action": action, "message_zh": desc_zh, "message_en": f"Sent {action}"}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc), "message_zh": f"桌面操控异常：{exc}", "message_en": str(exc)}
 
     def expire_access_grants(self) -> None:
         now_dt = datetime.datetime.now(datetime.timezone.utc)
@@ -3716,16 +4317,30 @@ class SparkState:
                     exp = datetime.datetime.fromisoformat(req["expires_at"])
                     if now_dt >= exp:
                         req["status"] = "expired"
-                        self._apply_todesk_state(enabled=False, client=None)
+                        svc = self._apply_todesk_state(enabled=False, client=None)
+                        req["service_applied"] = svc["applied"]
+                        req["service_returncode"] = svc["returncode"]
+                        req["service_message_zh"] = svc["message_zh"]
+                        req["service_message_en"] = svc["message_en"]
                         self._save_access_request(req)
-                        self.add_notification(
-                            level="subtle",
-                            kind="access_expired",
-                            title_zh=f"{req['tool']} 临时放行已到期收回",
-                            title_en=f"{req['tool']} temporary grant expired",
-                            body_zh=f"{req['requester']} 的访问窗口已自动关闭。",
-                            body_en=f"Temporary access window for {req['requester_en']} auto-closed.",
-                        )
+                        if svc["ok"]:
+                            self.add_notification(
+                                level="subtle",
+                                kind="access_expired",
+                                title_zh=f"{req['tool']} 临时放行已到期收回",
+                                title_en=f"{req['tool']} temporary grant expired",
+                                body_zh=f"{req['requester']} 的访问窗口已自动关闭。",
+                                body_en=f"Temporary access window for {req['requester_en']} auto-closed.",
+                            )
+                        else:
+                            self.add_notification(
+                                level="alert",
+                                kind="access_expire_stop_failed",
+                                title_zh=f"{req['tool']} 放行已到期，但停止服务失败",
+                                title_en=f"{req['tool']} grant expired, but service stop failed",
+                                body_zh=svc["message_zh"],
+                                body_en=svc["message_en"],
+                            )
 
     # ------------------------------------------------------------------
     # 3-Tier Task Parsing (Rule Template -> Cloud LLM -> Local LLM Fallback)
@@ -4065,12 +4680,12 @@ class SparkState:
                 "conditions": {"format": "png"},
             }
 
-        if template == "virtual_desktop" or any(k in lower for k in ("虚拟桌面", "虚拟屏", "virtual display", "virtual desktop")):
+        if template == "virtual_desktop" or any(k in lower for k in ("检查桌面", "虚拟桌面", "虚拟屏", "virtual display", "virtual desktop")):
             return {
                 "type": "virtual_desktop_prepare",
                 "parser_tier": "rule_template",
-                "title_zh": "准备无屏虚拟桌面",
-                "title_en": "Prepare headless virtual desktop",
+                "title_zh": "检查桌面",
+                "title_en": "Check desktop",
                 "conditions": {"resolution": "1920x1080@60Hz"},
             }
 
@@ -4208,72 +4823,191 @@ class SparkState:
             return None
 
     def build_command_plan(self, prompt: str, spec: dict[str, Any]) -> dict[str, Any]:
-        """Builds the explicit 3-stage pipeline: Natural Language -> Intermediate SSH/CLI Command -> Execution."""
+        """Builds an honest 3-stage plan reflecting the real execution channel and capability status."""
         t_type = spec["type"]
         cond = spec.get("conditions") or {}
+        mode = self._runtime_mode()
+        caps = self.current_capabilities()
+
+        channel = "local"
         if t_type == "save_alias":
             alias = str(cond.get("alias") or "")
             path = str(cond.get("path") or "")
-            cmd = f'spark-memory alias set "{alias}" "{path}"'
+            cmd = f"本机记忆库保存目录别名：{alias} -> {path}"
+            channel = "local"
             risk = "controlled"
         elif t_type == "model_self_check":
-            mode = str(cond.get("mode") or "static")
-            cmd = f'spark-exec models-self-check --mode {mode} --backends ollama,llama.cpp'
+            sc_mode = str(cond.get("mode") or "static")
             risk = "read_only"
+            if sc_mode == "live" and not caps["inference_probe"]["available"]:
+                channel = "blocked"
+                cmd = f"做不到：{caps['inference_probe']['reason_zh']}"
+            elif mode == "local_windows":
+                channel = "local_windows"
+                cmd = f"RTX 本机模型自检（{sc_mode} · ollama / llama.cpp）"
+            elif mode == "ssh_exec_bridge" and sc_mode == "live" and self.ssh_exec_ch is not None:
+                channel = "ssh_exec"
+                cmd = self.ssh_exec_ch.format_audit_command(f"RTX Ollama 模型实测自检（{sc_mode}）")
+            else:
+                channel = "local"
+                cmd = f"本机模型自检（{sc_mode} · ollama / llama.cpp）"
         elif t_type == "architecture_test":
-            cmd = 'spark-exec models-architecture-test --tiers router,main,vision'
             risk = "read_only"
+            channel = "local_windows" if mode == "local_windows" else "local"
+            cmd = "三层模型架构连通测试（router / main / vision）"
         elif t_type == "model_pull":
             mtag = str(cond.get("model") or "")
-            cmd = f'ollama pull {mtag}'
             risk = "controlled"
+            cap = caps["model_pull"]
+            if not cap["available"]:
+                channel = "blocked"
+                cmd = f"做不到：{cap['reason_zh']}"
+            elif mode == "local_windows":
+                channel = "local_windows"
+                cmd = f"RTX 本机 Ollama API：POST /api/pull ({mtag})"
+            else:
+                channel = "local"
+                cmd = f"ollama pull {mtag}"
         elif t_type == "app_action":
             act = str(cond.get("action") or "launch")
             tid = str(cond.get("tool_id") or "tuba")
-            cmd = f'ssh rtx-spark "spark-exec tool-{act} --target {tid}"'
             risk = "controlled"
+            cap_key = "dual_stress" if (act == "stop" or tid == "builtin_dual_stress") else "tool_launch"
+            cap = caps[cap_key]
+            if not cap["available"]:
+                channel = "blocked"
+                cmd = f"做不到：{cap['reason_zh']}"
+            elif mode == "local_windows":
+                channel = "local_windows"
+                if act == "stop":
+                    cmd = "RTX 本机 PowerShell：停止双烤与受控工具进程"
+                elif tid == "builtin_dual_stress":
+                    cmd = "RTX 本机进程：启动无屏双烤压测（多进程 CPU + GPU 负载，88°C 熔断）"
+                else:
+                    cmd = f"RTX 本机启动受控工具：{tid}"
+            else:
+                channel = "local"
+                cmd = f"演示模式：{'停止双烤与受控工具' if act == 'stop' else f'模拟启动 {tid}'}"
         elif t_type == "llm_chat":
             model = str(cond.get("model") or self._select_chat_model(prompt))
             keep_alive = str(cond.get("keep_alive") or "5m")
             entry = self._find_model_entry(model)
             backend = str((entry or {}).get("backend") or "ollama")
             vis_flag = " --vision" if cond.get("requires_vision") else ""
-            if backend == "cloud_api":
-                cmd = f'cloud-api chat --model {model}{vis_flag}'
-            elif backend == "llama_cpp":
-                cmd = f'llama-server chat --model {model} --keep-alive {keep_alive}{vis_flag}'
-            else:
-                cmd = f'ollama chat --model {model} --keep-alive {keep_alive}{vis_flag}'
             risk = "read_only"
+            cap = caps["llm_chat"]
+            if not cap["available"]:
+                channel = "blocked"
+                cmd = f"做不到：{cap['reason_zh']}"
+            else:
+                channel = "local_windows" if (mode == "local_windows" and backend != "cloud_api") else "local"
+                if backend == "cloud_api":
+                    cmd = f"cloud-api chat --model {model}{vis_flag}"
+                elif backend == "llama_cpp":
+                    cmd = f"llama-server chat --model {model} --keep-alive {keep_alive}{vis_flag}"
+                else:
+                    cmd = f"ollama chat --model {model} --keep-alive {keep_alive}{vis_flag}"
         elif t_type == "shell_exec":
             raw_cmd = str(cond.get("command") or prompt)
-            cmd = f'rtx-exec "{raw_cmd}"'
             risk = "controlled"
+            cap = caps["shell_exec"]
+            if not cap["available"]:
+                channel = "blocked"
+                cmd = f"做不到：{cap['reason_zh']}"
+            elif mode == "demo":
+                channel = "local"
+                cmd = f"演示模式模拟命令：{raw_cmd}"
+            elif self.ssh_exec_ch is not None:
+                channel = "ssh_exec"
+                cmd = self.ssh_exec_ch.format_audit_command(f"PowerShell：{raw_cmd}")
+            elif mode == "local_windows":
+                channel = "local_windows"
+                cmd = f"RTX 本机 PowerShell：{raw_cmd}"
+            else:
+                channel = "local"
+                cmd = f"本机 Shell（/bin/sh）：{raw_cmd}"
         elif t_type == "desktop_screenshot":
-            cmd = 'ssh rtx-spark "spark-exec capture-desktop --display virtual-0 --format png"'
             risk = "read_only"
+            cap = caps["desktop_screenshot"]
+            if not cap["available"]:
+                channel = "blocked"
+                cmd = f"做不到：{cap['reason_zh']}"
+            elif mode == "local_windows":
+                channel = "local_windows"
+                cmd = "RTX 本机桌面截屏（PNG）"
+            else:
+                channel = "local"
+                cmd = "演示模式：生成示例虚拟桌面截图（PNG）"
         elif t_type == "virtual_desktop_prepare":
             res = cond.get("resolution", "1920x1080@60Hz")
-            cmd = f'ssh rtx-spark "spark-exec vdesk-prepare --resolution {res}"'
             risk = "controlled"
+            cap = caps["virtual_desktop"]
+            if not cap["available"] and mode != "local_windows":
+                channel = "blocked"
+                cmd = f"做不到：{cap['reason_zh']}"
+            elif mode == "local_windows":
+                channel = "local_windows"
+                cmd = "检查桌面显示、会话并验证截屏"
+            else:
+                channel = "local"
+                cmd = f"演示模式：模拟虚拟桌面就绪（{res}）"
         elif t_type == "inference_probe":
             model = self.resolve_target_model()
-            cmd = f'ssh rtx-spark "spark-exec probe-ttft --model {model} --max-tokens 8"'
             risk = "read_only"
+            cap = caps["inference_probe"]
+            if not cap["available"]:
+                channel = "blocked"
+                cmd = f"做不到：{cap['reason_zh']}"
+            elif mode == "ssh_exec_bridge" and cap.get("via") == "ssh_exec" and self.ssh_exec_ch is not None:
+                channel = "ssh_exec"
+                cmd = self.ssh_exec_ch.format_audit_command(
+                    f"PowerShell Invoke-RestMethod http://127.0.0.1:11434/api/generate（模型：{model}）"
+                )
+            elif mode == "local_windows":
+                channel = "local_windows"
+                cmd = f"RTX 本机推理测速：{self.cfg.ollama_url.rstrip('/')}/api/generate（模型：{model}）"
+            elif mode == "demo":
+                channel = "local"
+                cmd = f"演示模式推理测速（模型：{model}）"
+            else:
+                channel = "local"
+                cmd = f"推理端点测速：{self.cfg.ollama_url.rstrip('/')}/api/generate（模型：{model}）"
         else:
             kws = " ".join(cond.get("keywords") or [prompt[:24]])
             matched_aliases = cond.get("matched_aliases") or []
-            if matched_aliases:
-                roots = ",".join(f"@{a}" for a in matched_aliases)
-            else:
-                roots = ",".join(self.cfg.media_roots) if self.cfg.media_roots else ("Auto-UserRoots" if platform.system() == "Windows" else "D:\\Media")
-            cmd = f'ssh rtx-spark "spark-exec media-search --roots {roots} --query \\"{kws}\\""'
             risk = "read_only"
+            cap = caps["media_search"]
+            if not cap["available"]:
+                channel = "blocked"
+                cmd = f"做不到：{cap['reason_zh']}"
+            else:
+                if matched_aliases:
+                    roots = ",".join(f"@{a}" for a in matched_aliases)
+                elif self.cfg.media_roots:
+                    roots = ",".join(self.cfg.media_roots)
+                else:
+                    roots = "RTX 用户常用目录" if mode in ("local_windows", "ssh_exec_bridge") else "授权目录"
+                if mode == "ssh_exec_bridge" and self.ssh_exec_ch is not None:
+                    channel = "ssh_exec"
+                    cmd = self.ssh_exec_ch.format_audit_command(
+                        f"PowerShell 检索授权目录 [{roots}]（关键词：{kws}）"
+                    )
+                elif mode == "local_windows":
+                    channel = "local_windows"
+                    cmd = f"RTX 本机目录检索：[{roots}]（关键词：{kws}）"
+                elif mode == "demo":
+                    channel = "local"
+                    cmd = f"演示模式素材检索：[{roots}]（关键词：{kws}）"
+                else:
+                    channel = "local"
+                    cmd = f"本机目录检索：[{roots}]（关键词：{kws}）"
 
         return {
             "natural_language": prompt,
             "parser_tier": spec["parser_tier"],
             "intermediate_command": cmd,
+            "channel": channel,
+            "executable": channel != "blocked",
             "risk_level": risk,
             "execution": {
                 "status": "planned",
@@ -4432,14 +5166,18 @@ class SparkState:
             self.broker.publish("task_updated", task)
             return
 
-        if self.cfg.ssh_monitor_target and "127.0.0.1" in self.cfg.ollama_url:
+        chat_cap = self.current_capabilities()["llm_chat"]
+        if not chat_cap["available"]:
             with self.lock:
                 task["status"] = "blocked"
                 task["step_index"] = 1
-                task["step_label_zh"] = "当前为 Mac 只读监测模式，需部署并直连 Windows RTX 才能调用本地大模型对话"
-                task["step_label_en"] = "Read-only SSH bridge mode; deploy & connect directly to Windows RTX for local LLM chat"
+                task["reply"] = chat_cap["reason_zh"]
+                task["step_label_zh"] = chat_cap["reason_zh"]
+                task["step_label_en"] = chat_cap["reason_en"]
                 if "command_plan" in task:
-                    task["command_plan"]["execution"].update({"status": "blocked", "exit_code": 1})
+                    task["command_plan"]["execution"].update(
+                        {"status": "blocked", "exit_code": 1, "output": chat_cap["reason_zh"]}
+                    )
                 task["updated_at"] = utc_now_iso()
                 self._save_task(task)
             self.broker.publish("task_updated", task)
@@ -4573,15 +5311,12 @@ class SparkState:
         aliases_line = ", ".join(f"{k}={v}" for k, v in aliases.items()) if aliases else "暂无"
         roots_line = ", ".join(roots[:6]) if roots else "暂无"
 
-        sys_prompt = (
-            "你是运行在用户无屏 Windows RTX 工作站上的本地与云端协同助手 RTX Spark。\n"
-            f"当前实时硬件状态：{gpu_line}\n"
-            f"当前三层模型组织架构：{org_line}\n"
-            f"当前全部可用模型（本地+云端）：{models_line}\n"
-            f"已记住的目录别名：{aliases_line}\n"
-            f"已授权可检索目录：{roots_line}\n"
-            "要求：请用自然、平实、简洁的中文（若用户用英文则用英文）直接给出事实和建议，不要编造不存在的文件或数据；"
-            "不要输出思考过程标签；如涉及找素材可提示用户绑定目录别名，如涉及启动本机工具可提示直接说「打开图吧工具箱」或「启动无屏双烤」。"
+        sys_prompt = self._build_chat_system_prompt(
+            gpu_line=gpu_line,
+            org_line=org_line,
+            models_line=models_line,
+            aliases_line=aliases_line,
+            roots_line=roots_line,
         )
 
         messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
@@ -4882,6 +5617,134 @@ class SparkState:
                 out.append(s)
         return out[:6]
 
+    def _search_media_via_ssh(
+        self,
+        roots: list[str],
+        keywords: list[str],
+        matched_aliases: list[str],
+    ) -> tuple[list[dict[str, Any]], list[str], SSHResult]:
+        """Searches authorized RTX directories via PowerShell over SSHChannel and returns up to 12 matches."""
+        assert self.ssh_exec_ch is not None
+        roots_ps = ps_single_quote(json.dumps(roots, ensure_ascii=True))
+        kws_ps = ps_single_quote(json.dumps(keywords, ensure_ascii=True))
+        ps = (
+            "$ErrorActionPreference = 'SilentlyContinue'; "
+            f"$roots = ConvertFrom-Json {roots_ps}; "
+            f"$kws = ConvertFrom-Json {kws_ps}; "
+            "if (-not $roots -or @($roots).Count -eq 0) { "
+            "  $roots = @(\"$env:USERPROFILE\\Desktop\",\"$env:USERPROFILE\\Documents\",\"$env:USERPROFILE\\Videos\",\"$env:USERPROFILE\\Downloads\",\"$env:USERPROFILE\\Pictures\") "
+            "}; "
+            "$skip = @('.git','node_modules','__pycache__','.venv','venv','$recycle.bin','system volume information','appdata'); "
+            "$offline = @(); "
+            "$hits = New-Object System.Collections.ArrayList; "
+            "foreach ($r in @($roots)) { "
+            "  if (-not (Test-Path -LiteralPath $r)) { $offline += [string]$r; continue }; "
+            "  $files = Get-ChildItem -LiteralPath $r -File -Recurse -ErrorAction SilentlyContinue; "
+            "  foreach ($f in $files) { "
+            "    if ($f.Name.StartsWith('.') -or $f.Name.ToLowerInvariant() -eq 'desktop.ini') { continue }; "
+            "    $fullLow = $f.FullName.ToLowerInvariant(); "
+            "    $blocked = $false; "
+            "    foreach ($s in $skip) { if ($fullLow -like \"*\\$s\\*\") { $blocked = $true; break } }; "
+            "    if ($blocked) { continue }; "
+            "    $matched = @(); "
+            "    if ($kws -and @($kws).Count -gt 0) { "
+            "      foreach ($k in @($kws)) { "
+            "        if ($fullLow.Contains(([string]$k).ToLowerInvariant())) { $matched += [string]$k } "
+            "      }; "
+            "      if ($matched.Count -eq 0) { continue }; "
+            "      $ratio = [double]$matched.Count / [double]@($kws).Count "
+            "    } else { "
+            "      $ratio = 1.0 "
+            "    }; "
+            "    [void]$hits.Add([ordered]@{ "
+            "      filename = $f.Name; "
+            "      path = $f.FullName; "
+            "      size_bytes = [int64]$f.Length; "
+            "      mtime = [int64]([DateTimeOffset]$f.LastWriteTimeUtc).ToUnixTimeSeconds(); "
+            "      match_ratio = [math]::Round($ratio, 3); "
+            "      matched = $matched "
+            "    }); "
+            "    if ($hits.Count -ge 40) { break } "
+            "  }; "
+            "  if ($hits.Count -ge 40) { break } "
+            "}; "
+            "$top = @($hits | Sort-Object -Property @{Expression='match_ratio';Descending=$true}, @{Expression='mtime';Descending=$true} | Select-Object -First 12); "
+            "[ordered]@{ items = $top; offline = $offline } | ConvertTo-Json -Depth 4 -Compress"
+        )
+        obj, res = self.ssh_exec_ch.run_powershell_json(ps, timeout=25)
+        if not res.ok:
+            return [], [], res
+        if not isinstance(obj, dict):
+            bad_res = SSHResult(
+                ok=False,
+                exit_code=res.exit_code or 1,
+                stdout=res.stdout,
+                stderr=res.stderr,
+                duration_ms=res.duration_ms,
+                error_kind="exec_failed",
+                hint_zh="经 SSH 检索 RTX 目录返回了无法解析的结果",
+                hint_en="SSH media search on RTX returned invalid JSON payload",
+                truncated=res.truncated,
+            )
+            return [], [], bad_res
+
+        raw_items = obj.get("items") or []
+        if isinstance(raw_items, dict):
+            raw_items = [raw_items]
+        raw_offline = obj.get("offline") or []
+        if isinstance(raw_offline, str):
+            raw_offline = [raw_offline]
+        offline_list = [str(x) for x in raw_offline if str(x).strip()]
+
+        results: list[dict[str, Any]] = []
+        for idx, item in enumerate(raw_items[:12], start=1):
+            if not isinstance(item, dict):
+                continue
+            fn = str(item.get("filename") or "").strip()
+            full_path = str(item.get("path") or "").strip()
+            if not fn and full_path:
+                fn = os.path.basename(full_path.replace("\\", "/"))
+            if not fn:
+                continue
+            low_fn = fn.lower()
+            size_b = int(item.get("size_bytes") or 0)
+            mtime = float(item.get("mtime") or 0.0)
+            size_mb = size_b / (1024 * 1024)
+            size_str = (
+                f"{size_mb / 1024:.1f} GB"
+                if size_mb >= 1024
+                else (f"{size_mb:.1f} MB" if size_mb >= 1 else f"{max(1, round(size_b / 1024))} KB")
+            )
+            mtime_str = datetime.datetime.fromtimestamp(mtime).strftime("%m-%d %H:%M") if mtime > 0 else "—"
+            meta_tag = f"{size_str} · {mtime_str}" if size_b > 0 or mtime > 0 else "—"
+            matched_raw = item.get("matched") or []
+            if isinstance(matched_raw, str):
+                matched_terms = [matched_raw]
+            else:
+                matched_terms = [str(m) for m in matched_raw if str(m).strip()]
+            ratio = float(item.get("match_ratio") if item.get("match_ratio") is not None else 1.0)
+            is_orig = not any(tag in low_fn for tag in ("cut", "export", "final", "subtitled", "成片"))
+            if matched_aliases and not matched_terms:
+                reason_zh = f"SSH 检索别名目录命中（@{', @'.join(matched_aliases)}）" + ("（原始素材）" if is_orig else "（疑似剪辑成片）")
+                reason_en = f"SSH alias folder match (@{', @'.join(matched_aliases)})" + (" (original)" if is_orig else " (edited cut)")
+            else:
+                kw_label = " ".join(matched_terms) if matched_terms else "授权目录"
+                reason_zh = f"经 SSH 检索命中：{kw_label}" + ("（原始素材）" if is_orig else "（疑似剪辑成片）")
+                reason_en = f"SSH search match: {kw_label}" + (" (original)" if is_orig else " (edited cut)")
+            results.append(
+                {
+                    "id": f"res_{idx:02d}",
+                    "filename": fn,
+                    "path": full_path,
+                    "timecode": meta_tag,
+                    "confidence": round(0.75 + 0.2 * max(0.0, min(1.0, ratio)), 2),
+                    "is_camera_original": is_orig,
+                    "match_reason_zh": reason_zh,
+                    "match_reason_en": reason_en,
+                }
+            )
+        return results, offline_list, res
+
     def _execute_task(self, task_id: str) -> None:
         with self.lock:
             task = self.tasks.get(task_id)
@@ -4914,11 +5777,31 @@ class SparkState:
                         )
                     task["updated_at"] = utc_now_iso()
                     self._save_task(task)
+            except PermissionError as exc:
+                with self.lock:
+                    task["status"] = "blocked"
+                    task["step_index"] = 1
+                    task["reply"] = str(exc)
+                    task["reply_model"] = "memory"
+                    task["step_label_zh"] = str(exc)
+                    task["step_label_en"] = str(exc)
+                    if "command_plan" in task:
+                        task["command_plan"]["execution"].update(
+                            {"status": "blocked", "exit_code": 1, "output": str(exc)}
+                        )
+                    task["updated_at"] = utc_now_iso()
+                    self._save_task(task)
             except Exception as exc:
                 with self.lock:
                     task["status"] = "failed"
+                    task["step_index"] = 1
+                    task["reply"] = f"保存目录别名失败：{exc}"
                     task["step_label_zh"] = f"保存目录别名失败：{exc}"
                     task["step_label_en"] = f"Failed to save alias: {exc}"
+                    if "command_plan" in task:
+                        task["command_plan"]["execution"].update(
+                            {"status": "failed", "exit_code": 1, "output": str(exc)}
+                        )
                     task["updated_at"] = utc_now_iso()
                     self._save_task(task)
             self.broker.publish("task_updated", task)
@@ -4957,26 +5840,115 @@ class SparkState:
 
         if t_type == "model_pull":
             mtag = str((task.get("conditions") or {}).get("model") or "").strip()
-            try:
-                mp = self.start_model_pull(mtag)
-                reply_zh = f"已启动后台拉取 {mtag}（当前状态：{mp.get('message_zh')}）。完成后会自动纳入「检索/调度小模型」或模型列表，可在「模型自检」页查看实时进度。"
-                ok_pull = True
-            except Exception as exc:
-                reply_zh = f"拉取模型 {mtag} 失败：{exc}"
-                ok_pull = False
             self.append_chat_memory("user", str(task.get("prompt") or f"拉取 {mtag}"))
-            self.append_chat_memory("assistant", reply_zh, model_name="model-pull")
+
+            def _finalize_pull(final_snap: dict[str, Any]) -> None:
+                st = str(final_snap.get("status") or "failed")
+                if st == "completed":
+                    t_status, ec = "completed", 0
+                elif st == "cancelled":
+                    t_status, ec = "cancelled", 1
+                elif st == "blocked":
+                    t_status, ec = "blocked", 1
+                else:
+                    t_status, ec = "failed", 1
+                msg_zh = str(final_snap.get("message_zh") or f"拉取 {mtag} 状态：{st}")
+                msg_en = str(final_snap.get("message_en") or f"Pull {mtag}: {st}")
+                snap_task = None
+                with self.lock:
+                    t = self.tasks.get(task_id)
+                    if not t or t.get("status") == "cancelled":
+                        return
+                    t["step_index"] = t["step_total"] if t_status == "completed" else 1
+                    t["status"] = t_status
+                    t["reply"] = msg_zh
+                    t["reply_model"] = "model-pull"
+                    t["step_label_zh"] = msg_zh
+                    t["step_label_en"] = msg_en
+                    if "command_plan" in t:
+                        t["command_plan"]["execution"].update(
+                            {"status": t_status, "exit_code": ec, "output": msg_zh}
+                        )
+                    t["updated_at"] = utc_now_iso()
+                    self._save_task(t)
+                    snap_task = dict(t)
+                self.append_chat_memory("assistant", msg_zh, model_name="model-pull")
+                if snap_task:
+                    self.broker.publish("task_updated", snap_task)
+
+            try:
+                mp = self.start_model_pull(mtag, on_done=_finalize_pull)
+            except Exception as exc:
+                err_zh = f"拉取模型 {mtag} 失败：{exc}"
+                self.append_chat_memory("assistant", err_zh, model_name="model-pull")
+                with self.lock:
+                    task["step_index"] = 1
+                    task["status"] = "failed"
+                    task["reply"] = err_zh
+                    task["reply_model"] = "model-pull"
+                    task["step_label_zh"] = err_zh
+                    task["step_label_en"] = f"Pull failed: {mtag}"
+                    if "command_plan" in task:
+                        task["command_plan"]["execution"].update(
+                            {"status": "failed", "exit_code": 1, "duration_ms": 50, "output": err_zh}
+                        )
+                    task["updated_at"] = utc_now_iso()
+                    self._save_task(task)
+                self.broker.publish("task_updated", task)
+                return
+
+            if mp.get("status") == "blocked":
+                msg_zh = str(mp.get("message_zh") or "当前模式不支持拉取模型")
+                msg_en = str(mp.get("message_en") or "Model pull unavailable in current mode")
+                self.append_chat_memory("assistant", msg_zh, model_name="model-pull")
+                with self.lock:
+                    task["step_index"] = 1
+                    task["status"] = "blocked"
+                    task["reply"] = msg_zh
+                    task["reply_model"] = "model-pull"
+                    task["step_label_zh"] = msg_zh
+                    task["step_label_en"] = msg_en
+                    if "command_plan" in task:
+                        task["command_plan"]["execution"].update(
+                            {"status": "blocked", "exit_code": 1, "output": msg_zh}
+                        )
+                    task["updated_at"] = utc_now_iso()
+                    self._save_task(task)
+                self.broker.publish("task_updated", task)
+                return
+
+            if mp.get("already_running"):
+                busy_zh = f"当前已有模型拉取任务在进行中（{mp.get('model')}），请等待完成或先取消后再拉取 {mtag}。"
+                busy_en = f"Another model pull is already running ({mp.get('model')}); wait or cancel before pulling {mtag}."
+                self.append_chat_memory("assistant", busy_zh, model_name="model-pull")
+                with self.lock:
+                    task["step_index"] = 1
+                    task["status"] = "blocked"
+                    task["reply"] = busy_zh
+                    task["reply_model"] = "model-pull"
+                    task["step_label_zh"] = busy_zh
+                    task["step_label_en"] = busy_en
+                    if "command_plan" in task:
+                        task["command_plan"]["execution"].update(
+                            {"status": "blocked", "exit_code": 1, "output": busy_zh}
+                        )
+                    task["updated_at"] = utc_now_iso()
+                    self._save_task(task)
+                self.broker.publish("task_updated", task)
+                return
+
+            # Background pull thread started; keep task running until _finalize_pull writes real terminal state
+            running_zh = f"正在后台拉取 {mtag}（{mp.get('message_zh')}）…"
             with self.lock:
-                task["step_index"] = task["step_total"] if ok_pull else 1
-                task["status"] = "completed" if ok_pull else "failed"
-                task["reply"] = reply_zh
+                if task["status"] in ("completed", "failed", "blocked", "cancelled"):
+                    return
+                task["step_index"] = 2
+                task["status"] = "running"
                 task["reply_model"] = "model-pull"
-                task["step_label_zh"] = reply_zh
-                task["step_label_en"] = f"Pull started: {mtag}" if ok_pull else f"Pull failed: {mtag}"
+                task["step_label_zh"] = running_zh
+                task["step_label_en"] = f"Pulling {mtag} in background…"
                 if "command_plan" in task:
-                    task["command_plan"]["execution"].update(
-                        {"status": task["status"], "exit_code": 0 if ok_pull else 1, "duration_ms": 50, "output": reply_zh}
-                    )
+                    task["command_plan"]["execution"].update({"status": "running", "output": running_zh})
                 task["updated_at"] = utc_now_iso()
                 self._save_task(task)
             self.broker.publish("task_updated", task)
@@ -4984,53 +5956,127 @@ class SparkState:
 
         if t_type == "model_self_check":
             mode = str((task.get("conditions") or {}).get("mode") or "static")
-            sc = self.run_models_self_check(mode=mode)
-            lines = [sc.get("summary_zh", "")]
-            for item in sc.get("results") or []:
-                vis = " [看图]" if item.get("supports_vision") else ""
-                sz = f" {item['size_gb']}GB" if item.get("size_gb") else ""
-                lines.append(f"- {item['name']} ({item.get('backend', '')}{sz}{vis})：{item.get('note_zh', '')}")
-            reply_zh = "\n".join(lines)
             self.append_chat_memory("user", str(task.get("prompt") or "模型自检"))
-            self.append_chat_memory("assistant", reply_zh, model_name="self-check")
-            with self.lock:
-                task["step_index"] = task["step_total"]
-                task["status"] = "completed"
-                task["reply"] = reply_zh
-                task["reply_model"] = "self-check"
-                task["step_label_zh"] = sc.get("summary_zh") or "模型自检完成"
-                task["step_label_en"] = sc.get("summary_en") or "Model self-check complete"
-                if "command_plan" in task:
-                    task["command_plan"]["execution"].update(
-                        {"status": "completed", "exit_code": 0, "duration_ms": 120, "output": reply_zh}
-                    )
-                task["updated_at"] = utc_now_iso()
-                self._save_task(task)
-            self.broker.publish("task_updated", task)
+
+            def _format_sc_reply(sc_snap: dict[str, Any]) -> str:
+                lines = [sc_snap.get("summary_zh", "")]
+                for item in sc_snap.get("results") or []:
+                    vis = " [看图]" if item.get("supports_vision") else ""
+                    sz = f" {item['size_gb']}GB" if item.get("size_gb") else ""
+                    lines.append(f"- {item['name']} ({item.get('backend', '')}{sz}{vis})：{item.get('note_zh', '')}")
+                return "\n".join(lines)
+
+            def _finalize_self_check(sc_snap: dict[str, Any]) -> None:
+                sc_st = str(sc_snap.get("status") or "completed")
+                t_status = sc_st if sc_st in ("completed", "failed", "blocked") else "completed"
+                reply_zh = _format_sc_reply(sc_snap)
+                snap_task = None
+                with self.lock:
+                    t = self.tasks.get(task_id)
+                    if not t or t.get("status") == "cancelled":
+                        return
+                    t["step_index"] = t["step_total"] if t_status == "completed" else 1
+                    t["status"] = t_status
+                    t["reply"] = reply_zh
+                    t["reply_model"] = "self-check"
+                    t["step_label_zh"] = sc_snap.get("summary_zh") or "模型自检完成"
+                    t["step_label_en"] = sc_snap.get("summary_en") or "Model self-check complete"
+                    if "command_plan" in t:
+                        t["command_plan"]["execution"].update(
+                            {"status": t_status, "exit_code": 0 if t_status == "completed" else 1, "duration_ms": 120, "output": reply_zh}
+                        )
+                    t["updated_at"] = utc_now_iso()
+                    self._save_task(t)
+                    snap_task = dict(t)
+                self.append_chat_memory("assistant", reply_zh, model_name="self-check")
+                if snap_task:
+                    self.broker.publish("task_updated", snap_task)
+
+            if mode != "live":
+                sc = self.run_models_self_check(mode=mode)
+                _finalize_self_check(sc)
+                return
+
+            sc = self.run_models_self_check(mode="live", on_done=_finalize_self_check)
+            if sc.get("status") == "blocked":
+                _finalize_self_check(sc)
+                return
+            if sc.get("already_running"):
+                busy_zh = "当前已有模型实测自检正在运行，请等待其完成。"
+                busy_en = "A live model self-check is already running; please wait for completion."
+                self.append_chat_memory("assistant", busy_zh, model_name="self-check")
+                with self.lock:
+                    task["step_index"] = 1
+                    task["status"] = "blocked"
+                    task["reply"] = busy_zh
+                    task["reply_model"] = "self-check"
+                    task["step_label_zh"] = busy_zh
+                    task["step_label_en"] = busy_en
+                    if "command_plan" in task:
+                        task["command_plan"]["execution"].update({"status": "blocked", "exit_code": 1, "output": busy_zh})
+                    task["updated_at"] = utc_now_iso()
+                    self._save_task(task)
+                self.broker.publish("task_updated", task)
+                return
+            if sc.get("running"):
+                with self.lock:
+                    if task["status"] in ("completed", "failed", "blocked", "cancelled"):
+                        return
+                    task["step_index"] = 2
+                    task["status"] = "running"
+                    task["reply_model"] = "self-check"
+                    task["step_label_zh"] = sc.get("summary_zh") or "正在逐个实测模型…"
+                    task["step_label_en"] = sc.get("summary_en") or "Live-testing models…"
+                    if "command_plan" in task:
+                        task["command_plan"]["execution"].update({"status": "running", "output": task["step_label_zh"]})
+                    task["updated_at"] = utc_now_iso()
+                    self._save_task(task)
+                self.broker.publish("task_updated", task)
             return
 
         if t_type == "app_action":
             cond = task.get("conditions") or {}
             act = str(cond.get("action") or "launch")
+            self.append_chat_memory("user", str(task.get("prompt") or ""))
             if act == "stop":
                 res = self.stop_stress_or_tool()
             else:
-                res = self.launch_local_tool(str(cond.get("tool_id") or "tuba"))
+                res = self.launch_local_tool(str(cond.get("tool_id") or "tuba"), task_id=task_id)
             ok = bool(res.get("ok"))
+            res_status = str(res.get("status") or ("completed" if ok else "failed"))
             msg_zh = str(res.get("message_zh") or "")
             msg_en = str(res.get("message_en") or msg_zh)
-            self.append_chat_memory("user", str(task.get("prompt") or ""))
+
+            if res_status == "running":
+                # Keep task running until background load verification transitions it to completed/failed
+                with self.lock:
+                    if task["status"] in ("completed", "failed", "blocked", "cancelled"):
+                        return
+                    task["step_index"] = 2
+                    task["status"] = "running"
+                    task["reply"] = msg_zh
+                    task["reply_model"] = "rtx-exec"
+                    task["step_label_zh"] = msg_zh
+                    task["step_label_en"] = msg_en
+                    if "command_plan" in task:
+                        task["command_plan"]["execution"].update({"status": "running", "output": msg_zh})
+                    task["updated_at"] = utc_now_iso()
+                    self._save_task(task)
+                self.broker.publish("task_updated", task)
+                return
+
+            final_status = res_status if res_status in ("completed", "failed", "blocked", "cancelled") else ("completed" if ok else "failed")
             self.append_chat_memory("assistant", msg_zh, model_name="rtx-exec")
             with self.lock:
-                task["step_index"] = task["step_total"] if ok else 1
-                task["status"] = "completed" if ok else str(res.get("status") or "failed")
+                task["step_index"] = task["step_total"] if final_status == "completed" else 1
+                task["status"] = final_status
                 task["reply"] = msg_zh
                 task["reply_model"] = "rtx-exec"
                 task["step_label_zh"] = msg_zh
                 task["step_label_en"] = msg_en
                 if "command_plan" in task:
                     task["command_plan"]["execution"].update(
-                        {"status": task["status"], "exit_code": 0 if ok else 1, "duration_ms": 80, "output": msg_zh}
+                        {"status": final_status, "exit_code": 0 if final_status == "completed" else 1, "duration_ms": 80, "output": msg_zh}
                     )
                 task["updated_at"] = utc_now_iso()
                 self._save_task(task)
@@ -5043,40 +6089,43 @@ class SparkState:
 
         if t_type == "shell_exec":
             raw_cmd = str(task.get("conditions", {}).get("command") or "").strip()
-            if not self.cfg.allow_exec and not self.cfg.demo:
+            shell_cap = self.current_capabilities()["shell_exec"]
+            if not shell_cap["available"]:
                 with self.lock:
                     task["status"] = "blocked"
                     task["step_index"] = 1
-                    task["step_label_zh"] = "未开启可控执行权限（在 RTX 端加 --allow-exec 启动，或配置独立执行通道）"
-                    task["step_label_en"] = "Blocked: start RTX daemon with --allow-exec (or configure execution channel)"
+                    task["step_label_zh"] = shell_cap["reason_zh"]
+                    task["step_label_en"] = shell_cap["reason_en"]
                     if "command_plan" in task:
-                        task["command_plan"]["execution"].update({"status": "blocked", "exit_code": 1})
+                        task["command_plan"]["execution"].update(
+                            {"status": "blocked", "exit_code": 1, "output": shell_cap["reason_zh"]}
+                        )
                     task["updated_at"] = utc_now_iso()
                     self._save_task(task)
                 self.broker.publish("task_updated", task)
                 return
 
             t0 = time.perf_counter()
-            if self.cfg.demo and not self.cfg.allow_exec:
+            err_kind: str | None = None
+            hint_zh = ""
+            hint_en = ""
+            if self.cfg.demo:
                 exit_code = 0
                 out_text = f"[demo] simulated execution of: {raw_cmd}"
+            elif self.ssh_exec_ch is not None:
+                ssh_res = self.ssh_exec_ch.run_powershell(raw_cmd, timeout=20, max_output=1200)
+                exit_code = ssh_res.exit_code
+                err_kind = ssh_res.error_kind
+                hint_zh = ssh_res.hint_zh
+                hint_en = ssh_res.hint_en
+                combined = ((ssh_res.stdout or "") + ("\n" + ssh_res.stderr if ssh_res.stderr else "")).strip()
+                if not ssh_res.ok and hint_zh:
+                    out_text = f"{hint_zh}\n{combined}".strip() if combined else hint_zh
+                else:
+                    out_text = combined
             else:
                 try:
-                    if self.cfg.ssh_exec_target:
-                        ssh_cmd = ["/usr/bin/ssh"]
-                        if self.cfg.ssh_exec_key:
-                            ssh_cmd.extend(["-i", os.path.expanduser(self.cfg.ssh_exec_key), "-o", "IdentitiesOnly=yes"])
-                        ssh_cmd.extend(
-                            [
-                                "-S", "none", "-T", "-o", "BatchMode=yes",
-                                "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes",
-                                "-o", "ForwardAgent=no", "-o", "ConnectTimeout=6",
-                                self.cfg.ssh_exec_target,
-                                f"powershell.exe -NoProfile -NonInteractive -Command {json.dumps(raw_cmd)}",
-                            ]
-                        )
-                        proc = subprocess.run(ssh_cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
-                    elif platform.system() == "Windows":
+                    if platform.system() == "Windows":
                         proc = subprocess.run(
                             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", raw_cmd],
                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
@@ -5092,28 +6141,60 @@ class SparkState:
                         out_text = out_text[:1200] + "\n…(truncated)"
                 except subprocess.TimeoutExpired:
                     exit_code = 124
+                    err_kind = "timeout"
                     out_text = "Execution timed out (20s limit)"
                 except Exception as exc:
                     exit_code = 1
+                    err_kind = "exec_failed"
                     out_text = str(exc)
 
             dur_ms = round((time.perf_counter() - t0) * 1000)
             ok = exit_code == 0
+            if ok:
+                lbl_zh = f"执行完成（exit 0 · {dur_ms} ms）"
+                lbl_en = f"Executed (exit 0 · {dur_ms} ms)"
+            elif hint_zh:
+                lbl_zh = hint_zh
+                lbl_en = hint_en or f"Failed (exit {exit_code})"
+            else:
+                lbl_zh = f"执行失败（exit {exit_code}）"
+                lbl_en = f"Failed (exit {exit_code})"
             with self.lock:
                 task["step_index"] = task["step_total"]
                 task["status"] = "completed" if ok else "failed"
-                task["step_label_zh"] = f"执行完成（exit 0 · {dur_ms} ms）" if ok else f"执行失败（exit {exit_code}）"
-                task["step_label_en"] = f"Executed (exit 0 · {dur_ms} ms)" if ok else f"Failed (exit {exit_code})"
+                task["step_label_zh"] = lbl_zh
+                task["step_label_en"] = lbl_en
                 if "command_plan" in task:
-                    task["command_plan"]["execution"].update(
-                        {"status": "completed" if ok else "failed", "exit_code": exit_code, "duration_ms": dur_ms, "output": out_text}
-                    )
+                    exec_meta: dict[str, Any] = {
+                        "status": "completed" if ok else "failed",
+                        "exit_code": exit_code,
+                        "duration_ms": dur_ms,
+                        "output": out_text,
+                    }
+                    if err_kind:
+                        exec_meta["error_kind"] = err_kind
+                    task["command_plan"]["execution"].update(exec_meta)
                 task["updated_at"] = utc_now_iso()
                 self._save_task(task)
             self.broker.publish("task_updated", task)
             return
 
         if t_type == "desktop_screenshot":
+            cap = self.current_capabilities()["desktop_screenshot"]
+            if not cap["available"]:
+                with self.lock:
+                    task["step_index"] = 1
+                    task["status"] = "blocked"
+                    task["step_label_zh"] = cap["reason_zh"]
+                    task["step_label_en"] = cap["reason_en"]
+                    if "command_plan" in task:
+                        task["command_plan"]["execution"].update(
+                            {"status": "blocked", "exit_code": 1, "output": cap["reason_zh"]}
+                        )
+                    task["updated_at"] = utc_now_iso()
+                    self._save_task(task)
+                self.broker.publish("task_updated", task)
+                return
             shot = self.capture_virtual_desktop_screenshot()
             ok = bool(shot.get("ok", True)) and bool(shot.get("url"))
             with self.lock:
@@ -5136,37 +6217,97 @@ class SparkState:
             return
 
         if t_type == "virtual_desktop_prepare":
+            cap = self.current_capabilities()["virtual_desktop"]
+            if not cap["available"] and self._runtime_mode() != "local_windows":
+                with self.lock:
+                    task["step_index"] = 1
+                    task["status"] = "blocked"
+                    task["step_label_zh"] = cap["reason_zh"]
+                    task["step_label_en"] = cap["reason_en"]
+                    if "command_plan" in task:
+                        task["command_plan"]["execution"].update(
+                            {"status": "blocked", "exit_code": 1, "output": cap["reason_zh"]}
+                        )
+                    task["updated_at"] = utc_now_iso()
+                    self._save_task(task)
+                self.broker.publish("task_updated", task)
+                return
             res = self.prepare_virtual_desktop()
             ok = bool(res.get("ok", True))
             with self.lock:
                 task["step_index"] = task["step_total"] if ok else 1
                 task["status"] = "completed" if ok else ("blocked" if res.get("error") == "needs_rtx_deploy" else "failed")
-                task["step_label_zh"] = f"虚拟桌面已就绪（{res.get('resolution', '1920x1080')}）" if ok else str(res.get("message_zh") or "虚拟桌面未就绪")
-                task["step_label_en"] = f"Virtual desktop ready ({res.get('resolution', '1920x1080')})" if ok else str(res.get("message_en") or "Virtual desktop unavailable")
+                task["step_label_zh"] = res.get("message_zh") or ("演示桌面可用" if ok else "桌面检查失败")
+                task["step_label_en"] = "Desktop captured" if ok else str(res.get("error") or "Desktop check failed")
                 if "command_plan" in task:
-                    task["command_plan"]["execution"].update({"status": task["status"], "exit_code": 0 if ok else 1, "duration_ms": 40})
+                    task["command_plan"]["execution"].update({"status": task["status"], "exit_code": 0 if ok else 1, "duration_ms": res["duration_ms"], "artifact_url": (res.get("frame") or {}).get("url")})
                 task["updated_at"] = utc_now_iso()
                 self._save_task(task)
             self.broker.publish("task_updated", task)
             return
 
         if t_type == "inference_probe":
+            cap = self.current_capabilities()["inference_probe"]
+            if not cap["available"]:
+                with self.lock:
+                    task["step_index"] = 1
+                    task["status"] = "blocked"
+                    task["step_label_zh"] = cap["reason_zh"]
+                    task["step_label_en"] = cap["reason_en"]
+                    if "command_plan" in task:
+                        task["command_plan"]["execution"].update(
+                            {"status": "blocked", "exit_code": 1, "output": cap["reason_zh"]}
+                        )
+                    task["updated_at"] = utc_now_iso()
+                    self._save_task(task)
+                self.broker.publish("task_updated", task)
+                return
             probe = self.run_inference_probe()
+            p_status = str(probe.get("status") or "")
+            if p_status == "blocked":
+                t_status, ec = "blocked", 1
+            elif p_status in ("offline", "error") or probe.get("last_ttft_ms") is None:
+                t_status, ec = "failed", 1
+            else:
+                t_status, ec = "completed", 0
             with self.lock:
-                task["step_index"] = task["step_total"]
-                task["status"] = "completed"
+                task["step_index"] = task["step_total"] if t_status == "completed" else 1
+                task["status"] = t_status
                 task["step_label_zh"] = probe["diagnosis_zh"]
                 task["step_label_en"] = probe["diagnosis_en"]
                 if "command_plan" in task:
-                    task["command_plan"]["execution"].update(
-                        {"status": "completed", "exit_code": 0, "duration_ms": probe.get("last_ttft_ms")}
-                    )
+                    probe_exec: dict[str, Any] = {
+                        "status": t_status,
+                        "exit_code": ec,
+                        "duration_ms": probe.get("last_ttft_ms"),
+                        "output": probe.get("diagnosis_zh"),
+                    }
+                    if probe.get("error_kind"):
+                        probe_exec["error_kind"] = probe["error_kind"]
+                    task["command_plan"]["execution"].update(probe_exec)
                 task["updated_at"] = utc_now_iso()
                 self._save_task(task)
             self.broker.publish("task_updated", task)
             return
 
         # Media / file search over authorized roots (alias-first, literal match, then on-demand Ollama fuzzy expansion)
+        media_cap = self.current_capabilities()["media_search"]
+        if not media_cap["available"]:
+            with self.lock:
+                task["status"] = "blocked"
+                task["step_index"] = 1
+                task["results"] = []
+                task["step_label_zh"] = media_cap["reason_zh"]
+                task["step_label_en"] = media_cap["reason_en"]
+                if "command_plan" in task:
+                    task["command_plan"]["execution"].update(
+                        {"status": "blocked", "exit_code": 1, "output": media_cap["reason_zh"]}
+                    )
+                task["updated_at"] = utc_now_iso()
+                self._save_task(task)
+            self.broker.publish("task_updated", task)
+            return
+
         hits: list[dict[str, Any]] = []
         cond = task.get("conditions", {})
         keywords = [k.lower() for k in cond.get("keywords", []) if k]
@@ -5174,8 +6315,69 @@ class SparkState:
         with self.lock:
             alias_map = dict(self.workspace_aliases)
 
+        if self._runtime_mode() == "ssh_exec_bridge" and self.ssh_exec_ch is not None:
+            remote_roots: list[str] = []
+            if matched_aliases:
+                for a in matched_aliases:
+                    if a in alias_map and self._is_dir_within_authorized_roots(alias_map[a])[0]:
+                        remote_roots.append(alias_map[a])
+            else:
+                remote_roots = [str(r).strip() for r in self.cfg.media_roots if str(r).strip()]
+
+            ssh_hits, ssh_offline, ssh_res = self._search_media_via_ssh(remote_roots, keywords, matched_aliases)
+            with self.lock:
+                if self.tasks[task_id]["status"] == "cancelled":
+                    return
+                if not ssh_res.ok:
+                    err_zh = ssh_res.hint_zh or f"SSH 素材检索失败（exit {ssh_res.exit_code}）"
+                    err_en = ssh_res.hint_en or f"SSH media search failed (exit {ssh_res.exit_code})"
+                    task["status"] = "failed"
+                    task["step_index"] = 1
+                    task["results"] = []
+                    task["offline_roots"] = ssh_offline
+                    task["step_label_zh"] = err_zh
+                    task["step_label_en"] = err_en
+                    if "command_plan" in task:
+                        exec_meta = {
+                            "status": "failed",
+                            "exit_code": ssh_res.exit_code,
+                            "duration_ms": ssh_res.duration_ms,
+                            "output": err_zh,
+                        }
+                        if ssh_res.error_kind:
+                            exec_meta["error_kind"] = ssh_res.error_kind
+                        task["command_plan"]["execution"].update(exec_meta)
+                else:
+                    task["offline_roots"] = ssh_offline
+                    task["results"] = ssh_hits[:12]
+                    task["step_index"] = 5
+                    task["status"] = "completed"
+                    if ssh_hits:
+                        task["step_label_zh"] = f"已通过 SSH 执行通道检索完成 · 共 {len(ssh_hits)} 条"
+                        task["step_label_en"] = f"SSH media search done · {len(ssh_hits)} matches"
+                    else:
+                        task["step_label_zh"] = "经 SSH 检索未找到匹配文件"
+                        task["step_label_en"] = "No matching files found on RTX via SSH"
+                    if "command_plan" in task:
+                        task["command_plan"]["execution"].update(
+                            {
+                                "status": "completed",
+                                "exit_code": 0,
+                                "duration_ms": ssh_res.duration_ms,
+                                "output": task["step_label_zh"],
+                            }
+                        )
+                task["updated_at"] = utc_now_iso()
+                self._save_task(task)
+            self.broker.publish("task_updated", task)
+            return
+
         if matched_aliases:
-            roots = [os.path.expanduser(alias_map[a]) for a in matched_aliases if a in alias_map]
+            roots = [
+                os.path.expanduser(alias_map[a])
+                for a in matched_aliases
+                if a in alias_map and self._is_dir_within_authorized_roots(alias_map[a])[0]
+            ]
         else:
             all_roots = self._effective_media_roots()
             prompt_low = str(task.get("prompt") or "").lower()
@@ -5551,11 +6753,394 @@ class SparkState:
         return res_inv
 
     # ------------------------------------------------------------------
+    # Runtime Mode & Unified Capability Table (Single Source of Truth)
+    # ------------------------------------------------------------------
+    def _runtime_mode(self) -> str:
+        """Returns active runtime mode: demo | local_windows | ssh_exec_bridge | ssh_readonly | local_non_windows."""
+        return _mode_for(self.cfg, self.ssh_exec_ch is not None)
+
+    def current_capabilities(self) -> dict[str, dict[str, Any]]:
+        """Single source of truth for which capabilities are available in the current runtime mode."""
+        mode = self._runtime_mode()
+        allow_exec = bool(self.cfg.allow_exec)
+        allow_sys = bool(self.cfg.allow_system_control)
+        has_roots = bool(self._effective_media_roots())
+        ollama_url = str(self.cfg.ollama_url or "")
+        ollama_is_loopback = ("127.0.0.1" in ollama_url) or ("localhost" in ollama_url) or ("[::1]" in ollama_url)
+        with self.lock:
+            vd_ready = self.virtual_desktop.get("capture_ready") is True
+            vd_reason = self.virtual_desktop.get("message_zh") or "尚未验证截屏，请先检查桌面"
+            vd_en = "Desktop capture verified" if vd_ready else "Desktop capture unverified or unavailable"
+
+        def _cap(available: bool, via: str, reason_zh: str, reason_en: str) -> dict[str, Any]:
+            return {
+                "available": available,
+                "via": via,
+                "reason_zh": reason_zh,
+                "reason_en": reason_en,
+            }
+
+        if mode == "demo":
+            return {
+                "dual_stress": _cap(True, "demo", "演示模式可模拟无屏双烤压测", "Demo mode simulates dual stress"),
+                "tool_launch": _cap(True, "demo", "演示模式可模拟启动本机工具", "Demo mode simulates local tool launch"),
+                "media_search": _cap(True, "demo", "演示模式支持素材目录检索", "Demo mode supports media search"),
+                "desktop_screenshot": _cap(True, "demo", "演示模式可生成示例虚拟桌面截图", "Demo mode generates sample desktop screenshot"),
+                "virtual_desktop": _cap(True, "demo", "演示模式虚拟桌面已就绪", "Demo mode virtual desktop is ready"),
+                "inference_probe": _cap(True, "demo", "演示模式可模拟首字延迟与吞吐测速", "Demo mode simulates TTFT/throughput probe"),
+                "llm_chat": _cap(True, "demo", "演示模式可模拟大模型对话", "Demo mode simulates LLM chat"),
+                "model_pull": _cap(True, "demo", "演示模式可模拟后台拉取模型", "Demo mode simulates background model pull"),
+                "shell_exec": _cap(True, "demo", "演示模式可模拟受控命令执行", "Demo mode simulates shell execution"),
+                "todesk_service": _cap(True, "demo", "演示模式可模拟 ToDesk 放行与收回", "Demo mode simulates ToDesk service control"),
+            }
+
+        if mode == "local_windows":
+            return {
+                "dual_stress": _cap(
+                    allow_exec,
+                    "local_windows" if allow_exec else "none",
+                    "Windows RTX 本机已开启 --allow-exec，可启动带 88°C 温控保护的无屏双烤" if allow_exec else "未开启受控执行权限（需在 Windows RTX 端加 --allow-exec 启动）",
+                    "Enabled on local Windows RTX with --allow-exec (88°C cutoff)" if allow_exec else "Controlled execution disabled (start Windows RTX daemon with --allow-exec)",
+                ),
+                "tool_launch": _cap(
+                    allow_exec,
+                    "local_windows" if allow_exec else "none",
+                    "Windows RTX 本机已开启 --allow-exec，可受控启动本机工具" if allow_exec else "未开启受控执行权限（需在 Windows RTX 端加 --allow-exec 启动）",
+                    "Enabled on local Windows RTX with --allow-exec" if allow_exec else "Controlled execution disabled (start Windows RTX daemon with --allow-exec)",
+                ),
+                "media_search": _cap(
+                    has_roots,
+                    "local_fs" if has_roots else "none",
+                    "可在已授权的 --media-root 或本机用户目录内检索素材" if has_roots else "尚未配置授权素材目录（--media-root）",
+                    "Can search files within authorized --media-root directories" if has_roots else "No authorized --media-root configured",
+                ),
+                "desktop_screenshot": _cap(vd_ready, "local_windows", vd_reason, vd_en),
+                "virtual_desktop": _cap(vd_ready, "local_windows", vd_reason, vd_en),
+                "inference_probe": _cap(
+                    True,
+                    "local_inference",
+                    "可探测本机推理端点（Ollama / llama.cpp / 云端网关）",
+                    "Can probe local inference endpoint (Ollama / llama.cpp / cloud gateway)",
+                ),
+                "llm_chat": _cap(
+                    True,
+                    "local_inference",
+                    "可调用本机已安装模型或云端网关进行对话",
+                    "Can chat via local models or configured cloud gateway",
+                ),
+                "model_pull": _cap(
+                    allow_exec,
+                    "local_ollama" if allow_exec else "none",
+                    "Windows RTX 本机已开启 --allow-exec，可通过本机 Ollama 拉取模型" if allow_exec else "未开启受控执行权限（需加 --allow-exec 才允许拉取模型）",
+                    "Enabled on local Windows RTX with --allow-exec" if allow_exec else "Controlled execution disabled (--allow-exec required to pull models)",
+                ),
+                "shell_exec": _cap(
+                    allow_exec,
+                    "local_powershell" if allow_exec else "none",
+                    "Windows RTX 本机已开启 --allow-exec，可执行受控 PowerShell 命令" if allow_exec else "未开启受控执行权限（需加 --allow-exec 启动）",
+                    "Enabled on local Windows RTX with --allow-exec" if allow_exec else "Controlled execution disabled (--allow-exec required)",
+                ),
+                "todesk_service": _cap(
+                    allow_sys,
+                    "windows_sc" if allow_sys else "none",
+                    "已开启 --allow-system-control，可尝试启停 ToDesk_Service（需要管理员权限）" if allow_sys else "未开启 --allow-system-control，无法启停 Windows ToDesk_Service 服务",
+                    "Enabled via --allow-system-control (requires admin rights for sc.exe)" if allow_sys else "System service control disabled (--allow-system-control required)",
+                ),
+            }
+
+        if mode == "ssh_exec_bridge":
+            assert self.ssh_exec_ch is not None
+            exec_ep = f"{self.ssh_exec_ch.target}:{self.ssh_exec_ch.port}"
+            no_desktop_zh = "通过 SSH 执行通道做不到：SSH 会话没有用户桌面。需要 RTX 上登录时启动的服务（部署后通过 SSH 隧道连接）"
+            no_desktop_en = (
+                "Not available over SSH execution channel: SSH sessions have no user desktop. "
+                "Requires the logon service on RTX (connected via SSH tunnel after deployment)."
+            )
+            remote_ollama_ok = not ollama_is_loopback
+            roots_desc_zh = (
+                f"可通过 SSH 执行通道（{exec_ep}）在 RTX 授权目录内检索素材"
+                if has_roots
+                else f"可通过 SSH 执行通道（{exec_ep}）在 RTX 用户常用目录内检索素材（可配置 --media-root 缩小范围）"
+            )
+            roots_desc_en = (
+                f"Can search authorized RTX directories via SSH execution channel ({exec_ep})"
+                if has_roots
+                else f"Can search RTX default user directories via SSH execution channel ({exec_ep})"
+            )
+            return {
+                "dual_stress": _cap(False, "none", no_desktop_zh, no_desktop_en),
+                "tool_launch": _cap(False, "none", no_desktop_zh, no_desktop_en),
+                "media_search": _cap(True, "ssh_exec", roots_desc_zh, roots_desc_en),
+                "desktop_screenshot": _cap(False, "none", no_desktop_zh, no_desktop_en),
+                "virtual_desktop": _cap(False, "none", no_desktop_zh, no_desktop_en),
+                "inference_probe": _cap(
+                    True,
+                    "remote_ollama" if remote_ollama_ok else "ssh_exec",
+                    (
+                        f"可通过已配置的远端推理端点（{ollama_url}）测速"
+                        if remote_ollama_ok
+                        else f"可通过 SSH 执行通道（{exec_ep}）在 RTX 本机请求 Ollama（127.0.0.1:11434）测速"
+                    ),
+                    (
+                        f"Can probe configured remote Ollama endpoint ({ollama_url})"
+                        if remote_ollama_ok
+                        else f"Can probe RTX local Ollama (127.0.0.1:11434) via SSH execution channel ({exec_ep})"
+                    ),
+                ),
+                "llm_chat": _cap(
+                    remote_ollama_ok,
+                    "remote_ollama" if remote_ollama_ok else "none",
+                    (
+                        f"可通过已配置的远端推理端点（{ollama_url}）进行对话"
+                        if remote_ollama_ok
+                        else "当前为 SSH 执行桥接模式，未直连 RTX 推理 HTTP 端口（部署后通过 SSH 隧道连接即可对话）"
+                    ),
+                    (
+                        f"Can chat via configured remote Ollama endpoint ({ollama_url})"
+                        if remote_ollama_ok
+                        else "SSH execution bridge mode; RTX HTTP inference endpoint not connected directly (connect via SSH tunnel after deployment)"
+                    ),
+                ),
+                "model_pull": _cap(
+                    False,
+                    "none",
+                    "当前为 SSH 执行桥接模式，不支持直接拉取模型；请部署 RTX 登录服务并通过 SSH 隧道连接",
+                    "SSH execution bridge mode; model pull requires the RTX daemon connected via SSH tunnel",
+                ),
+                "shell_exec": _cap(
+                    True,
+                    "ssh_exec",
+                    f"已配置独立 SSH 执行通道（{exec_ep}）并开启 --allow-exec，可执行受控命令与磁盘查询",
+                    f"Dedicated SSH execution channel ({exec_ep}) enabled with --allow-exec for commands and disk checks",
+                ),
+                "todesk_service": _cap(False, "none", no_desktop_zh, no_desktop_en),
+            }
+
+        if mode == "ssh_readonly":
+            remote_ollama_ok = not ollama_is_loopback
+            shell_reason_zh = (
+                self.ssh_exec_rejected_reason_zh
+                if self.ssh_exec_rejected_reason_zh
+                else "当前为只读 SSH 监控桥接模式，未配置独立 SSH 执行通道（--ssh-exec-target）或未开启 --allow-exec"
+            )
+            shell_reason_en = (
+                self.ssh_exec_rejected_reason_en
+                if self.ssh_exec_rejected_reason_en
+                else "Read-only SSH monitor bridge; requires --ssh-exec-target and --allow-exec"
+            )
+            return {
+                "dual_stress": _cap(
+                    False,
+                    "none",
+                    "当前为只读 SSH 监控桥接模式，未直接运行在 Windows RTX 上，无法在 RTX 启动双烤",
+                    "Read-only SSH monitor bridge mode; not running on Windows RTX, cannot start dual stress",
+                ),
+                "tool_launch": _cap(
+                    False,
+                    "none",
+                    "当前为只读 SSH 监控桥接模式，无法在 Windows RTX 上启动本机工具",
+                    "Read-only SSH monitor bridge mode; cannot launch tools on Windows RTX",
+                ),
+                "media_search": _cap(
+                    False,
+                    "none",
+                    "当前为只读 SSH 监控桥接模式，无 RTX 文件检索通道，无法检索 RTX 素材目录",
+                    "Read-only SSH monitor bridge mode; cannot search files on RTX",
+                ),
+                "desktop_screenshot": _cap(
+                    False,
+                    "none",
+                    "当前为只读 SSH 监控桥接模式，无法截取 Windows RTX 虚拟桌面",
+                    "Read-only SSH monitor bridge mode; cannot capture Windows RTX desktop",
+                ),
+                "virtual_desktop": _cap(
+                    False,
+                    "none",
+                    "当前为只读 SSH 监控桥接模式，无法操作 Windows RTX 虚拟桌面",
+                    "Read-only SSH monitor bridge mode; cannot manage Windows RTX virtual desktop",
+                ),
+                "inference_probe": _cap(
+                    remote_ollama_ok,
+                    "remote_ollama" if remote_ollama_ok else "none",
+                    f"可通过已配置的远端推理端点（{ollama_url}）测速" if remote_ollama_ok else "当前为只读 SSH 监控桥接模式，未直连 RTX Ollama 端口，无法测速 RTX 模型",
+                    f"Can probe configured remote Ollama endpoint ({ollama_url})" if remote_ollama_ok else "Read-only SSH monitor bridge; RTX Ollama endpoint is not directly connected",
+                ),
+                "llm_chat": _cap(
+                    remote_ollama_ok,
+                    "remote_ollama" if remote_ollama_ok else "none",
+                    f"可通过已配置的远端推理端点（{ollama_url}）进行对话" if remote_ollama_ok else "当前为只读 SSH 监控桥接模式，未直连 RTX 推理端点，无法调用 RTX 本地大模型对话",
+                    f"Can chat via configured remote Ollama endpoint ({ollama_url})" if remote_ollama_ok else "Read-only SSH monitor bridge; deploy & connect to Windows RTX for local LLM chat",
+                ),
+                "model_pull": _cap(
+                    False,
+                    "none",
+                    "当前为只读 SSH 监控桥接模式，不能在本机代替 RTX 拉取模型",
+                    "Read-only SSH monitor bridge mode; cannot pull models onto RTX",
+                ),
+                "shell_exec": _cap(
+                    False,
+                    "none",
+                    shell_reason_zh,
+                    shell_reason_en,
+                ),
+                "todesk_service": _cap(
+                    False,
+                    "none",
+                    "当前为只读 SSH 监控桥接模式，无法启停 Windows RTX 上的 ToDesk 服务",
+                    "Read-only SSH monitor bridge mode; cannot control ToDesk service on Windows RTX",
+                ),
+            }
+
+        # local_non_windows (e.g., running directly on macOS/Linux without --demo and without --ssh-target)
+        return {
+            "dual_stress": _cap(
+                False,
+                "none",
+                "当前守护进程未运行在 Windows RTX 上，无法启动 RTX 无屏双烤压测",
+                "Daemon is not running on Windows RTX; dual stress unavailable",
+            ),
+            "tool_launch": _cap(
+                False,
+                "none",
+                "当前守护进程未运行在 Windows RTX 上，无法启动 Windows 工具",
+                "Daemon is not running on Windows RTX; Windows tool launch unavailable",
+            ),
+            "media_search": _cap(
+                has_roots,
+                "local_fs" if has_roots else "none",
+                "可在已授权的 --media-root 本机目录内检索文件" if has_roots else "尚未配置授权素材目录（--media-root）",
+                "Can search files within authorized local --media-root directories" if has_roots else "No authorized --media-root configured",
+            ),
+            "desktop_screenshot": _cap(
+                False,
+                "none",
+                "当前守护进程未运行在 Windows RTX 上，无法截取 Windows 虚拟桌面",
+                "Daemon is not running on Windows RTX; Windows desktop screenshot unavailable",
+            ),
+            "virtual_desktop": _cap(
+                False,
+                "none",
+                "当前守护进程未运行在 Windows RTX 上，无法控制 Windows 虚拟桌面",
+                "Daemon is not running on Windows RTX; virtual desktop control unavailable",
+            ),
+            "inference_probe": _cap(
+                True,
+                "local_inference",
+                "可探测当前配置的推理端点（Ollama / llama.cpp / 云端网关）",
+                "Can probe configured inference endpoint (Ollama / llama.cpp / cloud gateway)",
+            ),
+            "llm_chat": _cap(
+                True,
+                "local_inference",
+                "可调用当前配置的本地或云端模型进行对话",
+                "Can chat via configured local or cloud models",
+            ),
+            "model_pull": _cap(
+                allow_exec,
+                "local_ollama" if allow_exec else "none",
+                "本机已开启 --allow-exec，可通过当前配置的 Ollama 端点拉取模型" if allow_exec else "未开启受控执行权限（需加 --allow-exec 才允许拉取模型）",
+                "Enabled locally with --allow-exec" if allow_exec else "Controlled execution disabled (--allow-exec required to pull models)",
+            ),
+            "shell_exec": _cap(
+                allow_exec and not bool(self.ssh_exec_rejected_reason_zh),
+                "ssh_exec" if (allow_exec and self.ssh_exec_ch is not None) else ("local_shell" if (allow_exec and not self.ssh_exec_rejected_reason_zh) else "none"),
+                (
+                    self.ssh_exec_rejected_reason_zh
+                    if self.ssh_exec_rejected_reason_zh
+                    else (
+                        f"已配置独立 SSH 执行通道（{self.ssh_exec_ch.target}:{self.ssh_exec_ch.port}）并开启 --allow-exec"
+                        if (allow_exec and self.ssh_exec_ch is not None)
+                        else ("本机已开启 --allow-exec，可执行本机 Shell 命令（非 Windows RTX 节点）" if allow_exec else "未开启受控执行权限（需加 --allow-exec 启动）")
+                    )
+                ),
+                (
+                    self.ssh_exec_rejected_reason_en
+                    if self.ssh_exec_rejected_reason_en
+                    else (
+                        f"Dedicated SSH execution channel ({self.ssh_exec_ch.target}:{self.ssh_exec_ch.port}) enabled with --allow-exec"
+                        if (allow_exec and self.ssh_exec_ch is not None)
+                        else ("Enabled locally with --allow-exec (non-Windows host)" if allow_exec else "Controlled execution disabled (--allow-exec required)")
+                    )
+                ),
+            ),
+            "todesk_service": _cap(
+                False,
+                "none",
+                "当前守护进程未运行在 Windows 上，无法启停 ToDesk_Service 系统服务",
+                "Not running on Windows; cannot control Windows ToDesk_Service",
+            ),
+        }
+
+    def _build_chat_system_prompt(
+        self,
+        gpu_line: str,
+        org_line: str,
+        models_line: str,
+        aliases_line: str,
+        roots_line: str,
+    ) -> str:
+        mode = self._runtime_mode()
+        caps = self.current_capabilities()
+        mode_intro = {
+            "demo": "你是运行在演示模式下的 RTX Spark 助手。",
+            "local_windows": "你是运行在用户无屏 Windows RTX 工作站上的本地与云端协同助手 RTX Spark。",
+            "ssh_exec_bridge": "你是运行在 Mac 端的 RTX Spark SSH 执行桥接助手（可通过独立 SSH 执行通道在 RTX 上执行命令行、素材检索、磁盘查询和 Ollama 测速，但无法操作用户桌面与图形工具）。",
+            "ssh_readonly": "你是运行在 Mac 端的 RTX Spark 只读 SSH 监控桥接助手（仅采集 RTX 状态，不直接控制 RTX 本机）。",
+            "local_non_windows": "你是运行在非 Windows 主机上的 RTX Spark 助手（当前未直接运行在 Windows RTX 工作站上）。",
+        }.get(mode, "你是 RTX Spark 助手。")
+
+        labels_zh = {
+            "dual_stress": "无屏双烤压测",
+            "tool_launch": "启动本机工具",
+            "media_search": "素材目录检索",
+            "desktop_screenshot": "虚拟桌面截屏",
+            "virtual_desktop": "虚拟桌面控制",
+            "inference_probe": "模型首字测速",
+            "llm_chat": "大模型对话",
+            "model_pull": "模型拉取",
+            "shell_exec": "受控命令执行",
+            "todesk_service": "ToDesk 服务启停",
+        }
+        avail_items = [
+            f"{labels_zh.get(k, k)}({k})：{v['reason_zh']}"
+            for k, v in caps.items()
+            if v.get("available")
+        ]
+        unavail_items = [
+            f"- {labels_zh.get(k, k)}({k})：{v['reason_zh']}"
+            for k, v in caps.items()
+            if not v.get("available")
+        ]
+        avail_block = "；".join(avail_items) if avail_items else "无"
+        unavail_block = "\n".join(unavail_items) if unavail_items else "无"
+
+        return (
+            f"{mode_intro}\n"
+            f"当前运行模式：{mode}\n"
+            f"当前实时硬件状态：{gpu_line}\n"
+            f"当前三层模型组织架构：{org_line}\n"
+            f"当前全部可用模型（本地+云端）：{models_line}\n"
+            f"已记住的目录别名：{aliases_line}\n"
+            f"已授权可检索目录：{roots_line}\n"
+            f"当前可用功能：{avail_block}\n"
+            f"当前不可用功能及原因：\n{unavail_block}\n"
+            "要求：请用自然、平实、简洁的中文（若用户用英文则用英文）直接给出事实和建议，不要编造不存在的文件、状态或数据；"
+            "不要输出思考过程标签；"
+            "不可用的功能直接告诉用户做不到和原因，不要答应，也不要引导用户去执行当前模式下不可用的操作。"
+        )
+
+    # ------------------------------------------------------------------
     # Unified Widget Summary Snapshot (/v1/summary)
     # ------------------------------------------------------------------
     def build_summary(self) -> dict[str, Any]:
         self.expire_access_grants()
         model_org = self.get_model_architecture(cached=True)
+        caps = self.current_capabilities()
+        runtime_mode = self._runtime_mode()
+        execution_enabled = any(
+            bool(caps[k]["available"])
+            for k in ("dual_stress", "tool_launch", "media_search", "shell_exec")
+        )
         with self.lock:
             cur = self.samples[-1] if self.samples else None
             valid_w = [s for s in self.samples if s.get("power_w") is not None]
@@ -5634,10 +7219,15 @@ class SparkState:
                 "device_name": "RTX Spark",
                 "demo_mode": self.cfg.demo,
                 "collector_mode": self.collector_mode,
+                "runtime_mode": runtime_mode,
                 "collector_online": self.collector_online,
                 "collector_error": self.collector_error,
+                "collector_error_kind": self.collector_error_kind,
                 "ssh_target": self.cfg.ssh_monitor_target or None,
-                "execution_enabled": bool(self.cfg.allow_exec or self.cfg.demo or (not self.cfg.ssh_monitor_target and bool(self.cfg.media_roots))),
+                "ssh_exec_target": self.cfg.ssh_exec_target or None,
+                "ssh_exec_error": self.ssh_exec_rejected_reason_zh or None,
+                "execution_enabled": execution_enabled,
+                "capabilities": caps,
                 "node_state": node_state,
                 "headline_zh": headline_zh,
                 "headline_en": headline_en,
@@ -5697,10 +7287,14 @@ def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(raw)
 
-        def _send_bytes(self, code: int, body: bytes, content_type: str) -> None:
+        def _send_bytes(self, code: int, body: bytes, content_type: str, frame=None) -> None:
             self.send_response(code)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            if frame:
+                self.send_header("X-Frame-Id", frame["frame_id"])
+                self.send_header("X-Captured-At", frame["captured_at"])
+                self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
 
@@ -5711,7 +7305,8 @@ def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
             parsed = urlparse(self.path)
             qs = parse_qs(parsed.query)
             q_tok = qs.get("token", [""])[0]
-            if auth == f"Bearer {state.cfg.token}" or q_tok == state.cfg.token:
+            expected_bearer = f"Bearer {state.cfg.token}"
+            if hmac.compare_digest(auth, expected_bearer) or hmac.compare_digest(q_tok, state.cfg.token):
                 return True
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
             return False
@@ -5804,13 +7399,16 @@ def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
                 return
             if path == "/v1/virtual-desktop/frame":
                 qs = parse_qs(parsed.query)
-                w = int((qs.get("w") or ["960"])[0])
-                q = int((qs.get("q") or ["72"])[0])
-                code, ctype, data_or_dict = state.capture_live_frame_jpeg(max_width=w, quality=q)
-                if isinstance(data_or_dict, bytes):
-                    self._send_bytes(code, data_or_dict, ctype)
+                try:
+                    w = int((qs.get("w") or ["960"])[0])
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_width"})
+                    return
+                data, info = state.capture_live_frame_png(max_width=w)
+                if data is not None:
+                    self._send_bytes(200, data, "image/png", info)
                 else:
-                    self._send_json(code, data_or_dict)
+                    self._send_json(409, info)
                 return
             if path.startswith("/v1/screenshots/"):
                 fname = os.path.basename(path)
@@ -5998,7 +7596,8 @@ def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
                 if not res:
                     self._send_json(404, {"error": "access_request_not_found"})
                     return
-                self._send_json(200, {"request": res})
+                code = 200 if res.get("service_applied", True) else 409
+                self._send_json(code, {"request": res})
                 return
 
             if path == "/v1/access/policy":
@@ -6065,6 +7664,8 @@ def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
                 target_path = str(body.get("path") or "").strip()
                 try:
                     self._send_json(200, state.set_workspace_alias(alias, target_path))
+                except PermissionError as exc:
+                    self._send_json(403, {"error": "forbidden_alias_path", "message_zh": str(exc), "message_en": str(exc)})
                 except ValueError as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
@@ -6085,7 +7686,7 @@ def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
                 model_tag = str(body.get("model") or "").strip()
                 try:
                     res = state.start_model_pull(model_tag)
-                    self._send_json(202, res)
+                    self._send_json(409 if res.get("status") == "blocked" else 202, res)
                 except ValueError as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
@@ -6128,7 +7729,7 @@ def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/v1/tools/stop":
                 res = state.stop_stress_or_tool()
-                self._send_json(200, res)
+                self._send_json(200 if res.get("ok") else 409, res)
                 return
 
             self._send_json(404, {"error": "not_found"})
@@ -6149,7 +7750,21 @@ def start_background_loops(state: SparkState) -> None:
     threading.Thread(target=sampler, daemon=True, name="spark-sampler").start()
 
 
+def is_loopback_host(host: str) -> bool:
+    norm = (host or "").strip().lower().strip("[]")
+    return norm in ("127.0.0.1", "::1", "localhost")
+
+
+def validate_startup_config(cfg: DaemonConfig) -> None:
+    if not is_loopback_host(cfg.host) and not (cfg.token or "").strip():
+        raise ValueError(
+            f"Refusing to bind non-loopback host '{cfg.host}' without --token (SPARK_TOKEN). "
+            "Set --token or bind to 127.0.0.1 / ::1 / localhost."
+        )
+
+
 def build_server(cfg: DaemonConfig) -> tuple[ThreadingHTTPServer, SparkState]:
+    validate_startup_config(cfg)
     state = SparkState(cfg)
     state.collect_sample()
     start_background_loops(state)
@@ -6157,8 +7772,138 @@ def build_server(cfg: DaemonConfig) -> tuple[ThreadingHTTPServer, SparkState]:
     return server, state
 
 
+def _admin_token() -> bool:
+    if sys.platform == "win32":
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    return os.geteuid() == 0
+
+
+def _doctor_gpu() -> str:
+    result = subprocess.run(
+        ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+        capture_output=True, text=True, timeout=5, check=True,
+    )
+    names = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if not names or any(line.lower().startswith(("no devices", "n/a", "[not supported")) for line in names):
+        raise ValueError
+    return "、".join(names)
+
+
+def _doctor_ollama(cfg: DaemonConfig) -> str:
+    req = urllib.request.Request(cfg.ollama_url.rstrip("/") + "/api/tags")
+    with _local_urlopen(req, timeout=4) as response:
+        models = json.loads(response.read())["models"]
+    if not isinstance(models, list):
+        raise ValueError
+    return f"可达，{len(models)} 个模型"
+
+
+def _doctor_ssh(cfg: DaemonConfig, monitor: bool) -> str:
+    if monitor:
+        ch = SSHChannel(target=cfg.ssh_monitor_target, key=cfg.ssh_monitor_key,
+                        port=cfg.ssh_monitor_port, ssh_bin=cfg.ssh_bin)
+        res = ch.run_raw(cfg.ssh_monitor_command, timeout=10, max_output=65536)
+        if res.ok and SparkState._parse_ssh_monitor_payload(res.stdout + "\n" + res.stderr):
+            return "已读取监控数据"
+    else:
+        ch = SSHChannel(target=cfg.ssh_exec_target, key=cfg.ssh_exec_key,
+                        port=cfg.ssh_exec_port, ssh_bin=cfg.ssh_bin)
+        res = ch.run_powershell("Write-Output 'spark-doctor-ok'", timeout=10)
+        if res.ok and res.stdout.strip() == "spark-doctor-ok":
+            return "PowerShell 返回预期标记"
+    raise ValueError
+
+
+def run_doctor(cfg: DaemonConfig) -> dict[str, Any]:
+    """Inspect this invocation without constructing SparkState or persisting a frame."""
+    checks = {}
+
+    def add(key, label, status, reason):
+        checks[key] = dict(label=label, status=status, reason=reason)
+
+    def probe(key, label, fn, failure):
+        if cfg.demo:
+            add(key, label, "skip", "演示模式不连接外部服务")
+            return
+        try:
+            add(key, label, "pass", fn())
+        except Exception as exc:
+            # Exceptions can contain URLs, credentials or command output.
+            add(key, label, "fail", f"{failure}（{type(exc).__name__}）")
+
+    system = platform.system()
+    same_key = _same_ssh_key_path(cfg.ssh_monitor_key, cfg.ssh_exec_key)
+    bridge = bool(cfg.ssh_exec_target and cfg.allow_exec and not same_key)
+    mode = _mode_for(cfg, bridge)
+    add("python", "Python", "pass" if sys.version_info >= (3, 9) else "fail",
+        platform.python_version() + "，要求 3.9 或以上")
+    add("platform", "平台与模式", "pass", f"{system} / {mode}")
+    probe("gpu", "本机 GPU", _doctor_gpu, "nvidia-smi 未读到 GPU")
+    probe("ollama", "Ollama", lambda: _doctor_ollama(cfg), "无法读取模型列表")
+
+    if system == "Windows" and not cfg.demo:
+        labels = dict(interactive_session="用户会话", input_desktop="桌面访问", dpi="DPI",
+                      display="显示区域", capture="截屏", input_permission="点击权限")
+        try:
+            report = desktop_win.probe_desktop(verify_capture=True)
+            for name, item in report["checks"].items():
+                add("desktop." + name, labels.get(name, name), item["status"], item["message_zh"])
+            if report.get("error") and not any(c["status"] == "fail" for c in report["checks"].values()):
+                add("desktop", "桌面", "fail", report["message_zh"])
+        except Exception:
+            add("desktop", "桌面", "fail", "无法执行 Windows 桌面检查")
+    else:
+        add("desktop", "桌面", "skip", "仅在 Windows 非演示模式检查")
+
+    if cfg.ssh_monitor_target:
+        probe("ssh_monitor", "SSH 监控", lambda: _doctor_ssh(cfg, True), "未取得有效监控数据")
+    else:
+        add("ssh_monitor", "SSH 监控", "skip", "未配置监控目标")
+    if not cfg.ssh_exec_target:
+        add("ssh_exec", "SSH 执行", "skip", "未配置执行目标")
+    elif same_key:
+        add("ssh_exec", "SSH 执行", "fail", "执行密钥与监控密钥相同，已拒绝")
+    elif not cfg.allow_exec:
+        add("ssh_exec", "SSH 执行", "skip", "未启用 --allow-exec")
+    else:
+        probe("ssh_exec", "SSH 执行", lambda: _doctor_ssh(cfg, False), "执行通道未返回预期标记")
+    try:
+        admin = _admin_token()
+        add("admin", "当前权限", "pass" if admin else "skip",
+            "管理员权限" if admin else "普通权限，控制系统服务需要管理员权限")
+    except (OSError, AttributeError):
+        add("admin", "当前权限", "unknown", "无法确认管理员权限")
+    local = is_loopback_host(cfg.host)
+    token = bool(cfg.token.strip())
+    add("auth", "监听与认证", "pass" if local or token else "fail",
+        ("仅本机监听" if local else "非回环监听，HTTP 明文传输") +
+        ("，已设置 token" if token else "，未设置 token"))
+    folder = Path(__file__).resolve().parent
+    missing = [name for name in ("spark_daemon.py", "ssh_channel.py", "desktop_win.py", "mobile_pwa.html")
+               if not (folder / name).is_file()]
+    for module, filename in ((desktop_win, "desktop_win.py"), (SSHChannel, "ssh_channel.py")):
+        if module is None and filename not in missing:
+            missing.append(filename)
+    add("files", "部署文件", "fail" if missing else "pass",
+        "缺少或无法导入 " + "、".join(missing) if missing else "三个 Python 模块和手机页面齐全")
+    return dict(version=VERSION, mode=mode, ok=all(c["status"] != "fail" for c in checks.values()), checks=checks)
+
+
+def print_doctor(report: dict[str, Any]) -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    print("结果 | 检查项 | 说明")
+    for item in report["checks"].values():
+        mark = {"pass": "✓", "fail": "✗"}.get(item["status"], "○")
+        print(f"{mark} | {item['label']} | {item['reason']}")
+    print("\nJSON")
+    print(json.dumps(report, ensure_ascii=False, separators=(",", ":")))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="RTX Spark headless control & peak-aware supervision daemon")
+    parser.add_argument("--doctor", action="store_true", help="Print diagnostics without starting HTTP (exit 3 if checks fail)")
     parser.add_argument("--host", default=os.environ.get("SPARK_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("SPARK_PORT", "7860")))
     parser.add_argument("--token", default=os.environ.get("SPARK_TOKEN", ""))
@@ -6176,6 +7921,8 @@ def main() -> None:
     parser.add_argument("--ssh-port", type=int, default=int(os.environ.get("SPARK_SSH_PORT", "22")), help="SSH port for read-only monitor")
     parser.add_argument("--ssh-exec-target", default=os.environ.get("SPARK_SSH_EXEC_TARGET", ""), help="Optional separate SSH target for controlled execution (never reuses read-only key)")
     parser.add_argument("--ssh-exec-key", default=os.environ.get("SPARK_SSH_EXEC_KEY", ""), help="Optional separate SSH identity key for controlled execution")
+    parser.add_argument("--ssh-exec-port", type=int, default=int(os.environ.get("SPARK_SSH_EXEC_PORT", "22")), help="SSH port for controlled execution channel")
+    parser.add_argument("--ssh-bin", default=os.environ.get("SPARK_SSH_BIN", ""), help="Optional explicit path to ssh client binary")
     args = parser.parse_args()
 
     cfg = DaemonConfig(
@@ -6200,10 +7947,30 @@ def main() -> None:
         ssh_monitor_port=args.ssh_port,
         ssh_exec_target=args.ssh_exec_target.strip(),
         ssh_exec_key=args.ssh_exec_key.strip(),
+        ssh_exec_port=args.ssh_exec_port,
+        ssh_bin=args.ssh_bin.strip(),
     )
 
-    server, state = build_server(cfg)
-    mode_desc = "demo" if cfg.demo else (f"ssh-monitor:{cfg.ssh_monitor_target}" if cfg.ssh_monitor_target else "local")
+    if args.doctor:
+        report = run_doctor(cfg)
+        print_doctor(report)
+        if not report["ok"]:
+            sys.exit(3)
+        return
+
+    try:
+        server, state = build_server(cfg)
+    except ValueError as exc:
+        print(f"RTX Spark Daemon refused to start: {exc}", file=sys.stderr)
+        sys.exit(2)
+    if cfg.demo:
+        mode_desc = "demo"
+    elif state.collector_mode == "ssh_exec_bridge":
+        mode_desc = f"ssh-exec-bridge:{cfg.ssh_monitor_target}->{cfg.ssh_exec_target}:{cfg.ssh_exec_port}"
+    elif cfg.ssh_monitor_target:
+        mode_desc = f"ssh-monitor:{cfg.ssh_monitor_target}"
+    else:
+        mode_desc = "local"
     print(f"RTX Spark Daemon v{VERSION} listening on http://{cfg.host}:{cfg.port} (mode={mode_desc}, interval={cfg.sample_interval_sec}s)")
     try:
         server.serve_forever()
