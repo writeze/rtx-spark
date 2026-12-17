@@ -519,11 +519,18 @@ class TestSparkDaemon(unittest.TestCase):
         self.assertIn("vision", arch["roles"])
         self.assertTrue(arch["co_resident_ok"])
 
-        # 2. Manual role assignment + reset to auto
+        # 2. Manual role assignment (persisted to SQLite) + reset_all
         code_role, updated = self._req("/v1/models/role", "POST", {"role": "router_search", "model": "qwen4:14b-q4_K_M"})
         self.assertEqual(code_role, 200)
         self.assertEqual(updated["roles"]["router_search"]["model"], "qwen4:14b-q4_K_M")
-        self._req("/v1/models/role", "POST", {"role": "router_search", "model": "auto"})
+        self.assertTrue(updated["roles"]["router_search"]["pinned"])
+        reloaded_state = spark_daemon.SparkState(
+            spark_daemon.DaemonConfig(demo=True, state_db=self.state.db_path)
+        )
+        self.assertEqual(reloaded_state.role_overrides.get("router_search"), "qwen4:14b-q4_K_M")
+        code_rst, reset_arch = self._req("/v1/models/role", "POST", {"role": "reset_all"})
+        self.assertEqual(code_rst, 200)
+        self.assertFalse(reset_arch["roles"]["router_search"]["pinned"])
 
         # 3. Natural-language Tencent Hunyuan 1.8B small model pull resolves verified hf.co GGUF tag
         code_plan, planned = self._req("/v1/plan", "POST", {"prompt": "帮我拉取腾讯混元 1.8B 小模型负责搜索"})

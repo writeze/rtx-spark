@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
-VERSION = "1.8.1"
+VERSION = "1.8.2"
 ALLOWED_SERVICE_ACTIONS = {"todesk_start", "todesk_stop", "virtual_display_prepare", "desktop_screenshot"}
 
 
@@ -371,6 +371,15 @@ class SparkState:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS model_roles (
+                    role TEXT PRIMARY KEY,
+                    model_name TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS chat_memory (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     role TEXT NOT NULL,
@@ -409,6 +418,12 @@ class SparkState:
                 )
             for row in conn.execute("SELECT alias, path FROM workspace_aliases"):
                 self.workspace_aliases[row[0]] = row[1]
+            for row in conn.execute("SELECT role, model_name FROM model_roles"):
+                if row[0] in ("router_search", "main_reasoning", "vision") and row[1]:
+                    self.role_overrides[row[0]] = row[1]
+            if self.role_overrides.get("main_reasoning"):
+                self.inference["selection_mode"] = "manual"
+                self.inference["selected_model"] = self.role_overrides["main_reasoning"]
             rows = list(
                 conn.execute(
                     "SELECT id, role, content, model_name, ttft_ms, tokens_per_sec, attachments_json, created_at "
@@ -1994,13 +2009,16 @@ class SparkState:
         co_resident_ok = bool(router_entry and main_entry and (combined_gb <= total_vram_gb - 4.0))
         has_dedicated_small = bool(router_entry and float(router_entry.get("size_gb") or 99.0) <= 5.5)
 
-        def _role_payload(entry: dict[str, Any] | None, role_zh: str, role_en: str, desc_zh: str, desc_en: str) -> dict[str, Any]:
+        def _role_payload(role_key: str, entry: dict[str, Any] | None, role_zh: str, role_en: str, desc_zh: str, desc_en: str) -> dict[str, Any]:
+            is_pinned = role_key in overrides
             if not entry:
                 return {
                     "model": None,
                     "backend": None,
                     "size_gb": None,
                     "ready": False,
+                    "pinned": is_pinned,
+                    "supports_vision": False,
                     "label_zh": role_zh,
                     "label_en": role_en,
                     "desc_zh": desc_zh,
@@ -2011,6 +2029,8 @@ class SparkState:
                 "backend": entry.get("backend") or "ollama",
                 "size_gb": entry.get("size_gb"),
                 "ready": bool(entry.get("runnable")),
+                "pinned": is_pinned,
+                "supports_vision": bool(entry.get("supports_vision")),
                 "last_ttft_ms": entry.get("last_ttft_ms"),
                 "last_tokens_per_sec": entry.get("last_tokens_per_sec"),
                 "label_zh": role_zh,
@@ -2032,6 +2052,7 @@ class SparkState:
             },
             "roles": {
                 "router_search": _role_payload(
+                    "router_search",
                     router_entry,
                     "检索 / 调度 / 拉取小模型",
                     "Small Search & Router",
@@ -2039,6 +2060,7 @@ class SparkState:
                     "Warm resident: intent routing, search query expansion & model pull",
                 ),
                 "main_reasoning": _role_payload(
+                    "main_reasoning",
                     main_entry,
                     "主力推理模型",
                     "Main Reasoning Model",
@@ -2046,6 +2068,7 @@ class SparkState:
                     "Deep Q&A, debugging & multi-turn reasoning on demand",
                 ),
                 "vision": _role_payload(
+                    "vision",
                     vision_entry,
                     "视觉看图模型",
                     "Vision Model",
@@ -2057,14 +2080,69 @@ class SparkState:
         }
 
     def set_model_role(self, role: str, model: str | None) -> dict[str, Any]:
+        if role == "reset_all":
+            with self.lock:
+                self.role_overrides.clear()
+                self.inference["selection_mode"] = "auto"
+                with self._conn() as conn:
+                    conn.execute("DELETE FROM model_roles")
+                    conn.commit()
+            res = self.get_model_architecture(cached=False)
+            res["message_zh"] = "已恢复三层模型组织架构为自动规划"
+            res["message_en"] = "Reset all model organization tiers to Auto"
+            return res
+
         if role not in ("router_search", "main_reasoning", "vision"):
             raise ValueError("invalid role")
+        cleaned = str(model or "").strip()
+        warning_zh: str | None = None
+        warning_en: str | None = None
+        if cleaned and cleaned != "auto":
+            entry = self._find_model_entry(cleaned)
+            if role == "vision" and entry and not entry.get("supports_vision"):
+                warning_zh = f"提示：{cleaned} 未声明看图能力，建议拖入带「看图」标签的模型"
+                warning_en = f"Note: {cleaned} does not advertise vision capability"
+            if role == "router_search" and entry and entry.get("backend") == "llama_cpp":
+                warning_zh = f"提示：检索调度层推荐轻量 Ollama 小模型（如腾讯混元 1.8B），llama.cpp 模型响应会偏慢"
+                warning_en = f"Note: Small Ollama models are recommended for fast search/router tier"
+
         with self.lock:
-            if not model or model == "auto":
+            if not cleaned or cleaned == "auto":
                 self.role_overrides.pop(role, None)
+                with self._conn() as conn:
+                    conn.execute("DELETE FROM model_roles WHERE role = ?", (role,))
+                    conn.commit()
+                if role == "main_reasoning":
+                    self.inference["selection_mode"] = "auto"
             else:
-                self.role_overrides[role] = model.strip()
-        return self.get_model_architecture(cached=False)
+                self.role_overrides[role] = cleaned
+                with self._conn() as conn:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO model_roles (role, model_name, updated_at) VALUES (?, ?, ?)",
+                        (role, cleaned, utc_now_iso()),
+                    )
+                    conn.commit()
+                if role == "main_reasoning":
+                    self.inference["selection_mode"] = "manual"
+                    self.inference["selected_model"] = cleaned
+
+        res = self.get_model_architecture(cached=False)
+        role_titles = {
+            "router_search": ("检索/调度层", "Router/Search tier"),
+            "main_reasoning": ("主力推理层", "Main Reasoning tier"),
+            "vision": ("视觉看图层", "Vision tier"),
+        }
+        rz, re_title = role_titles[role]
+        if not cleaned or cleaned == "auto":
+            res["message_zh"] = f"已将「{rz}」恢复为自动分配"
+            res["message_en"] = f"Reset {re_title} to Auto"
+        else:
+            res["message_zh"] = warning_zh or f"已将 {cleaned} 编排到「{rz}」（已持久化保存）"
+            res["message_en"] = warning_en or f"Assigned {cleaned} to {re_title}"
+        if warning_zh:
+            res["warning_zh"] = warning_zh
+            res["warning_en"] = warning_en
+        return res
 
     def _call_small_router_json(self, system_msg: str, user_msg: str, timeout: int = 35) -> tuple[dict[str, Any] | None, str | None, int]:
         """Calls the lightweight router_search small model with fast no-think JSON mode and 15m co-resident keep_alive."""

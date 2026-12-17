@@ -293,6 +293,8 @@ struct ModelRoleInfo: Decodable {
     let backend: String?
     let size_gb: Double?
     let ready: Bool?
+    let pinned: Bool?
+    let supports_vision: Bool?
     let last_ttft_ms: Int?
     let last_tokens_per_sec: Double?
     let label_zh: String?
@@ -653,6 +655,7 @@ class SparkStore: ObservableObject {
     @Published var localTools: [LocalToolItem] = []
     @Published var selfCheckingModels: Bool = false
     @Published var testingArchitecture: Bool = false
+    @Published var dropTargetedRole: String? = nil
     @Published var customPullTag: String = ""
     @Published var isPageExpanded: Bool = false
     @Published var isWideDrawer: Bool = false
@@ -1197,6 +1200,29 @@ class SparkStore: ObservableObject {
             self.probingTTFT = false
             self.refreshNow()
         }
+    }
+
+    func assignModelRole(role: String, model: String?) {
+        if !connected || useDemoMode {
+            let mName = model ?? "auto"
+            showToast(l10n.t("演示模式：已将 \(mName) 编排到 \(role)", "Demo: assigned \(mName) to \(role)"))
+            return
+        }
+        var body: [String: Any] = ["role": role]
+        if let m = model { body["model"] = m }
+        guard let req = makeRequest("/v1/models/role", method: "POST", body: body, timeout: 15) else { return }
+        Task {
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let msg = obj[self.lang == .zh ? "message_zh" : "message_en"] as? String {
+                self.showToast(msg)
+            }
+            self.refreshNow()
+        }
+    }
+
+    func resetAllModelRoles() {
+        assignModelRole(role: "reset_all", model: nil)
     }
 
     func runArchitecturePipelineTest() {
@@ -3524,14 +3550,153 @@ struct DetailDrawerView: View {
     }
 
     @ViewBuilder
+    func orgTierDropSlot(
+        roleKey: String,
+        title: String,
+        hint: String,
+        role: ModelRoleInfo?,
+        runnableModels: [ModelEntry],
+        l: L10n
+    ) -> some View {
+        let c = store.colors
+        let isTargeted = store.dropTargetedRole == roleKey
+        let visionWarn = (roleKey == "vision" && role?.model != nil && role?.supports_vision == false)
+        let dotColor: Color = visionWarn ? c.warning : (role?.ready == true ? c.success : c.warning)
+        let shortModelName: String = {
+            guard let m = role?.model, !m.isEmpty else { return l.t("拖入模型到此处", "Drop model here") }
+            return String(m.split(separator: "/").last ?? Substring(m))
+        }()
+
+        let slotView = VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: Space.s2) {
+                Circle().fill(dotColor).frame(width: 7, height: 7)
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(isTargeted ? c.primary : c.muted)
+                if role?.pinned == true {
+                    Text(l.t("已固定", "Pinned"))
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundColor(c.primaryBright)
+                        .padding(.horizontal, 5).frame(height: 16)
+                        .background(Capsule().fill(c.primary.opacity(0.14)))
+                }
+                if visionWarn {
+                    Text(l.t("非视觉模型", "No Vision"))
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundColor(c.warningBadgeFg)
+                        .padding(.horizontal, 5).frame(height: 16)
+                        .background(Capsule().fill(c.warningBadgeFill))
+                }
+                Spacer()
+                if isTargeted {
+                    Text(l.t("松手放入此层", "Drop here"))
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundColor(c.accentFg)
+                        .padding(.horizontal, 7).frame(height: 18)
+                        .background(Capsule().fill(c.primary))
+                } else {
+                    if let sz = role?.size_gb {
+                        Text(String(format: "%.1fG", sz))
+                            .font(.system(size: 11, design: .rounded)).monospacedDigit().foregroundColor(c.muted)
+                    }
+                    Menu {
+                        Button(l.t("恢复自动分配", "Reset to Auto")) {
+                            store.assignModelRole(role: roleKey, model: "auto")
+                        }
+                        if !runnableModels.isEmpty {
+                            Divider()
+                            ForEach(runnableModels) { m in
+                                let vis = (m.supports_vision == true) ? l.t(" · 看图", " · Vision") : ""
+                                let sz = m.size_gb.map { String(format: " (%.1fG)", $0) } ?? ""
+                                Button("\(m.name)\(sz)\(vis)") {
+                                    store.assignModelRole(role: roleKey, model: m.name)
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(c.muted)
+                            .frame(width: 20, height: 18)
+                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(c.pillFill))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+            }
+
+            HStack(spacing: Space.s2) {
+                Text(shortModelName)
+                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                    .foregroundColor(role?.model == nil ? c.disabled : c.ink)
+                    .lineLimit(1)
+                Spacer()
+                Text(hint)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(c.disabled)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 7).padding(.horizontal, Space.s2)
+        .background(
+            RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
+                .fill(isTargeted ? c.primary.opacity(store.isDarkTheme ? 0.22 : 0.12) : c.subCardFill)
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
+                        .strokeBorder(
+                            isTargeted ? c.primary : (visionWarn ? c.warning : c.subCardBorder),
+                            style: StrokeStyle(lineWidth: isTargeted ? 1.8 : 0.9, dash: isTargeted ? [5, 3] : [])
+                        )
+                )
+        )
+        .onDrop(
+            of: [.plainText],
+            isTargeted: Binding(
+                get: { store.dropTargetedRole == roleKey },
+                set: { active in
+                    if active {
+                        store.dropTargetedRole = roleKey
+                    } else if store.dropTargetedRole == roleKey {
+                        store.dropTargetedRole = nil
+                    }
+                }
+            )
+        ) { providers in
+            guard let provider = providers.first else { return false }
+            _ = provider.loadObject(ofClass: NSString.self) { obj, _ in
+                guard let ns = obj as? NSString else { return }
+                let text = ns as String
+                guard text.hasPrefix("spark-model://") else { return }
+                let modelName = String(text.dropFirst("spark-model://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !modelName.isEmpty else { return }
+                DispatchQueue.main.async {
+                    store.dropTargetedRole = nil
+                    store.assignModelRole(role: roleKey, model: modelName)
+                }
+            }
+            return true
+        }
+
+        if let curModel = role?.model, !curModel.isEmpty, useLiveBlur {
+            slotView.onDrag {
+                NSItemProvider(object: "spark-model://\(curModel)" as NSString)
+            }
+        } else {
+            slotView
+        }
+    }
+
+    @ViewBuilder
     func ttftAndModelsSection(_ s: SparkSummary, _ l: L10n) -> some View {
         let c = store.colors
+        let allModels = store.inventory.windows + store.inventory.wsl
+        let runnableModels = allModels.filter { $0.runnable ?? ($0.location == "ollama") }
 
-        // 0. Tiered Model Organization Architecture Card (Small Search/Router + Main Reasoning + Vision)
+        // 0. Drag-and-Drop Tiered Model Organization Canvas (Small Router -> Main Reasoning -> Vision)
         if let org = s.model_org {
             VStack(alignment: .leading, spacing: Space.s2) {
-                HStack {
-                    Text(l.t("多模型分层组织架构", "Tiered Model Organization"))
+                HStack(spacing: Space.s2) {
+                    Text(l.t("多模型组织架构 · 拖拽编排", "Model Organization · Drag & Drop"))
                         .font(.system(size: 14, weight: .semibold)).foregroundColor(c.ink)
                     Spacer()
                     if let vb = org.vram_budget {
@@ -3542,36 +3707,55 @@ struct DetailDrawerView: View {
                             .padding(.horizontal, 8).frame(height: 20)
                             .background(Capsule().fill((coOk ? c.success : c.warning).opacity(0.14)))
                     }
+                    Button(action: { store.resetAllModelRoles() }) {
+                        Text(l.t("全部自动", "Auto All"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(c.muted)
+                            .padding(.horizontal, 7).frame(height: 20)
+                            .background(Capsule().fill(c.pillFill))
+                    }.buttonStyle(.plain)
                 }
 
-                let tierRows: [(String, ModelRoleInfo?)] = [
-                    (l.t("① 检索 / 调度 / 拉取小模型", "1. Small Search & Router"), org.roles?.router_search),
-                    (l.t("② 主力推理模型", "2. Main Reasoning"), org.roles?.main_reasoning),
-                    (l.t("③ 视觉看图模型", "3. Vision"), org.roles?.vision),
-                ]
-                ForEach(tierRows, id: \.0) { title, role in
-                    HStack(spacing: Space.s2) {
-                        Circle()
-                            .fill(role?.ready == true ? c.success : c.warning)
-                            .frame(width: 7, height: 7)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(title)
-                                .font(.system(size: 11.5, weight: .semibold)).foregroundColor(c.muted)
-                            Text(role?.model ?? l.t("未安装", "Not installed"))
-                                .font(.system(size: 12.5, weight: .medium, design: .monospaced))
-                                .foregroundColor(c.ink).lineLimit(1)
-                        }
-                        Spacer()
-                        if let sz = role?.size_gb {
-                            Text(String(format: "%.1fG", sz))
-                                .font(.system(size: 11.5, design: .rounded)).monospacedDigit().foregroundColor(c.muted)
-                        }
+                Text(l.t("把下方任意模型卡片拖入对应层位即可编排分工（层位间也可互拖）；拖入「主力推理」立即生效为当前对话模型。", "Drag any model card below into a tier slot (or drag between slots). Dropping into Main Reasoning sets the active chat model immediately."))
+                    .font(.system(size: 11.5)).foregroundColor(c.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    orgTierDropSlot(
+                        roleKey: "router_search",
+                        title: l.t("① 检索 / 调度 / 拉取小模型", "1. Small Search & Router"),
+                        hint: l.t("常驻 · 路由与扩词", "Resident router"),
+                        role: org.roles?.router_search,
+                        runnableModels: runnableModels,
+                        l: l
+                    )
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down").font(.system(size: 9.5, weight: .bold)).foregroundColor(c.primary)
+                        Text(l.t("意图分流 · 本地素材检索扩词 · 自动移交主力推理", "Route intent · expand search terms · hand off to main model"))
+                            .font(.system(size: 10.5)).foregroundColor(c.disabled)
                     }
-                    .padding(.vertical, 5).padding(.horizontal, Space.s2)
-                    .background(
-                        RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
-                            .fill(c.subCardFill)
-                            .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(c.subCardBorder, lineWidth: 0.8))
+                    .padding(.leading, 8)
+                    orgTierDropSlot(
+                        roleKey: "main_reasoning",
+                        title: l.t("② 主力推理模型", "2. Main Reasoning"),
+                        hint: l.t("深度问答与排错", "Deep reasoning"),
+                        role: org.roles?.main_reasoning,
+                        runnableModels: runnableModels,
+                        l: l
+                    )
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down").font(.system(size: 9.5, weight: .bold)).foregroundColor(c.primary)
+                        Text(l.t("附带 Mac 框选截图或图片时自动转交视觉层", "Auto-routes to Vision tier when screenshots are attached"))
+                            .font(.system(size: 10.5)).foregroundColor(c.disabled)
+                    }
+                    .padding(.leading, 8)
+                    orgTierDropSlot(
+                        roleKey: "vision",
+                        title: l.t("③ 视觉看图模型", "3. Vision"),
+                        hint: l.t("截图与图片理解", "Multimodal vision"),
+                        role: org.roles?.vision,
+                        runnableModels: runnableModels,
+                        l: l
                     )
                 }
 
@@ -3613,17 +3797,169 @@ struct DetailDrawerView: View {
             .background(slotBg())
         }
 
-        // 1. Unified All-Model Self-Check Card
+        // 1. Draggable Model Pool (placed directly below Organization Slots for zero-scroll dragging!)
+        VStack(alignment: .leading, spacing: Space.s2) {
+            HStack {
+                Text(l.t("RTX 模型池 · 可直接拖到上方层位（\(allModels.count)）", "Draggable Model Pool (\(allModels.count))"))
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(c.ink)
+                Spacer()
+                if let curSel = s.inference?.selected_model {
+                    let shortSel = String(curSel.split(separator: "/").last ?? Substring(curSel))
+                    Text(l.t("默认：\(shortSel)", "Active: \(shortSel)"))
+                        .font(.system(size: 11)).foregroundColor(c.primaryBright).lineLimit(1)
+                }
+            }
+
+            ForEach(allModels) { m in
+                let isSelected = s.inference?.selected_model == m.name
+                let isRunnable = m.runnable ?? (m.location == "ollama")
+                let backendLabel = (m.backend == "llama_cpp") ? "llama.cpp" : ((m.backend == "ollama" || m.location == "ollama") ? "Ollama" : l.t("目录", "Folder"))
+                let statusColor: Color = {
+                    switch m.self_check_status {
+                    case "ok": return c.success
+                    case "ready": return c.primary
+                    case "error": return c.error
+                    default: return c.warning
+                    }
+                }()
+                let shortName = String(m.name.split(separator: "/").last ?? Substring(m.name))
+                let isRouter = s.model_org?.roles?.router_search?.model == m.name
+                let isMain = s.model_org?.roles?.main_reasoning?.model == m.name
+                let isVision = s.model_org?.roles?.vision?.model == m.name
+
+                let card = VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        if isRunnable {
+                            Image(systemName: "line.3.horizontal")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(c.disabled)
+                        }
+                        Circle().fill(statusColor).frame(width: 7, height: 7)
+                        Text(shortName)
+                            .font(.system(size: 12.5, weight: .semibold)).foregroundColor(c.ink)
+                            .lineLimit(1)
+                        Text(backendLabel)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(m.backend == "llama_cpp" ? c.warningBadgeFg : c.ink)
+                            .padding(.horizontal, 5).frame(height: 17)
+                            .background(Capsule().fill(m.backend == "llama_cpp" ? c.warningBadgeFill : c.pillFill))
+                        if m.supports_vision == true {
+                            Text(l.t("看图", "Vision"))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(c.accentFg)
+                                .padding(.horizontal, 5).frame(height: 17)
+                                .background(Capsule().fill(c.primary))
+                        }
+                        if isRouter {
+                            Text(l.t("①调度", "1·Route"))
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundColor(c.success)
+                                .padding(.horizontal, 5).frame(height: 17)
+                                .background(Capsule().fill(c.success.opacity(0.14)))
+                        }
+                        if isMain {
+                            Text(l.t("②主力", "2·Main"))
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundColor(c.primaryBright)
+                                .padding(.horizontal, 5).frame(height: 17)
+                                .background(Capsule().fill(c.primary.opacity(0.14)))
+                        }
+                        if isVision {
+                            Text(l.t("③视觉", "3·Vis"))
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundColor(c.warning)
+                                .padding(.horizontal, 5).frame(height: 17)
+                                .background(Capsule().fill(c.warningBadgeFill.opacity(store.isDarkTheme ? 0.22 : 0.85)))
+                        }
+                        Spacer()
+                        Text(m.size_gb.map { String(format: "%.1fG", $0) } ?? "—")
+                            .font(.system(size: 11.5, design: .rounded)).monospacedDigit().foregroundColor(c.muted)
+                    }
+
+                    HStack(spacing: Space.s2) {
+                        let noteText: String = {
+                            if let n = l.lang == .zh ? m.self_check_note_zh : m.self_check_note_en, !n.isEmpty {
+                                return n
+                            }
+                            if let ttft = m.last_ttft_ms, let tps = m.last_tokens_per_sec {
+                                return l.t("实测通过 · 首字 \(ttft) ms · \(String(format: "%.1f", tps)) tok/s", "TTFT \(ttft) ms · \(String(format: "%.1f", tps)) tok/s")
+                            }
+                            return isRunnable ? l.t("\(backendLabel) 就绪 · 按住可拖入上方层位", "\(backendLabel) ready · drag to assign") : l.t("仅目录：\(m.location)", "Folder: \(m.location)")
+                        }()
+                        Text(noteText)
+                            .font(.system(size: 11))
+                            .foregroundColor(c.muted)
+                            .lineLimit(1)
+                        Spacer()
+                        if isRunnable {
+                            Menu {
+                                Button(l.t("设为 ① 检索/调度小模型", "Assign -> 1. Small Router")) {
+                                    store.assignModelRole(role: "router_search", model: m.name)
+                                }
+                                Button(l.t("设为 ② 主力推理模型", "Assign -> 2. Main Reasoning")) {
+                                    store.assignModelRole(role: "main_reasoning", model: m.name)
+                                }
+                                Button(l.t("设为 ③ 视觉看图模型", "Assign -> 3. Vision")) {
+                                    store.assignModelRole(role: "vision", model: m.name)
+                                }
+                            } label: {
+                                Text(l.t("分配 ▾", "Role ▾"))
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundColor(c.ink)
+                                    .padding(.horizontal, 7).frame(height: 22)
+                                    .background(Capsule().fill(c.pillFill))
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+
+                            Button(action: { store.probeSingleModel(m.name) }) {
+                                Text(l.t("测速", "Probe"))
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundColor(c.ink)
+                                    .padding(.horizontal, 7).frame(height: 22)
+                                    .background(Capsule().fill(c.pillFill))
+                            }.buttonStyle(.plain)
+                            Button(action: { store.selectMonitoredModel(mode: "manual", model: m.name) }) {
+                                Text(isSelected ? l.t("使用中", "Active") : l.t("选用", "Use"))
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(isSelected ? c.accentFg : c.ink)
+                                    .padding(.horizontal, 7).frame(height: 22)
+                                    .background(Capsule().fill(isSelected ? c.primary : c.pillFill))
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.vertical, 6)
+                .padding(.horizontal, Space.s2)
+                .background(
+                    RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
+                        .fill(c.subCardFill)
+                        .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(c.subCardBorder, lineWidth: 0.8))
+                )
+
+                if isRunnable && useLiveBlur {
+                    card.onDrag {
+                        NSItemProvider(object: "spark-model://\(m.name)" as NSString)
+                    }
+                } else {
+                    card
+                }
+            }
+        }
+        .padding(Space.s3)
+        .background(slotBg())
+
+        // 2. Unified All-Model Self-Check Controls
         VStack(alignment: .leading, spacing: Space.s2) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(l.t("本机全部模型统一自检", "Unified Local Model Self-Check"))
-                        .font(.system(size: 14, weight: .semibold)).foregroundColor(c.ink)
+                        .font(.system(size: 13.5, weight: .semibold)).foregroundColor(c.ink)
                     Text(l.t(
                         s.self_check?.summary_zh ?? "将 Ollama 与本地 GGUF (Qwen4 / llama.cpp) 统一检测能力、看图与显存适配",
                         s.self_check?.summary_en ?? "Unified check across Ollama & llama.cpp GGUF models"
                     ))
-                        .font(.system(size: 12)).foregroundColor(c.primaryBright)
+                        .font(.system(size: 11.5)).foregroundColor(c.primaryBright)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
@@ -3643,100 +3979,6 @@ struct DetailDrawerView: View {
                 pillAction(l.t("自动选模", "Auto"), accent: false) {
                     store.selectMonitoredModel(mode: "auto")
                 }
-            }
-        }
-        .padding(Space.s3)
-        .background(slotBg())
-
-        // 2. Unified Model List
-        let allModels = store.inventory.windows + store.inventory.wsl
-        VStack(alignment: .leading, spacing: Space.s2) {
-            HStack {
-                Text(l.t("RTX 本机已检出模型（\(allModels.count)）", "Detected RTX Models (\(allModels.count))"))
-                    .font(.system(size: 13, weight: .semibold)).foregroundColor(c.ink)
-                Spacer()
-                if let curSel = s.inference?.selected_model {
-                    Text(l.t("当前默认：\(curSel)", "Active: \(curSel)"))
-                        .font(.system(size: 11.5)).foregroundColor(c.primaryBright).lineLimit(1)
-                }
-            }
-
-            ForEach(allModels) { m in
-                let isSelected = s.inference?.selected_model == m.name
-                let isRunnable = m.runnable ?? (m.location == "ollama")
-                let backendLabel = (m.backend == "llama_cpp") ? "llama.cpp" : ((m.backend == "ollama" || m.location == "ollama") ? "Ollama" : l.t("目录", "Folder"))
-                let statusColor: Color = {
-                    switch m.self_check_status {
-                    case "ok": return c.success
-                    case "ready": return c.primary
-                    case "error": return c.error
-                    default: return c.warning
-                    }
-                }()
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: Space.s2) {
-                        Circle().fill(statusColor).frame(width: 7, height: 7)
-                        Text(m.name)
-                            .font(.system(size: 13, weight: .semibold)).foregroundColor(c.ink)
-                            .lineLimit(1)
-                        Text(backendLabel)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(m.backend == "llama_cpp" ? c.warningBadgeFg : c.ink)
-                            .padding(.horizontal, 6).frame(height: 18)
-                            .background(Capsule().fill(m.backend == "llama_cpp" ? c.warningBadgeFill : c.pillFill))
-                        if m.supports_vision == true {
-                            Text(l.t("看图", "Vision"))
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundColor(c.accentFg)
-                                .padding(.horizontal, 6).frame(height: 18)
-                                .background(Capsule().fill(c.primary))
-                        }
-                        Spacer()
-                        Text(m.size_gb.map { String(format: "%.1fG", $0) } ?? "—")
-                            .font(.system(size: 12, design: .rounded)).monospacedDigit().foregroundColor(c.muted)
-                    }
-
-                    HStack(spacing: Space.s2) {
-                        let noteText: String = {
-                            if let n = l.lang == .zh ? m.self_check_note_zh : m.self_check_note_en, !n.isEmpty {
-                                return n
-                            }
-                            if let ttft = m.last_ttft_ms, let tps = m.last_tokens_per_sec {
-                                return l.t("实测通过 · 首字 \(ttft) ms · \(String(format: "%.1f", tps)) tok/s", "TTFT \(ttft) ms · \(String(format: "%.1f", tps)) tok/s")
-                            }
-                            return isRunnable ? l.t("\(backendLabel) 就绪，可直接选用对话", "\(backendLabel) ready") : l.t("仅目录：\(m.location)", "Folder: \(m.location)")
-                        }()
-                        Text(noteText)
-                            .font(.system(size: 11.5))
-                            .foregroundColor(c.muted)
-                            .lineLimit(2)
-                        Spacer()
-                        if isRunnable {
-                            Button(action: { store.probeSingleModel(m.name) }) {
-                                Text(l.t("测速", "Probe"))
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundColor(c.ink)
-                                    .padding(.horizontal, Space.s2).frame(height: 22)
-                                    .background(Capsule().fill(c.pillFill))
-                            }.buttonStyle(.plain)
-                            Button(action: { store.selectMonitoredModel(mode: "manual", model: m.name) }) {
-                                Text(isSelected ? l.t("使用中", "Active") : l.t("选用", "Use"))
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(isSelected ? c.accentFg : c.ink)
-                                    .padding(.horizontal, Space.s2).frame(height: 22)
-                                    .background(Capsule().fill(isSelected ? c.primary : c.pillFill))
-                            }.buttonStyle(.plain)
-                        }
-                    }
-                }
-                .padding(.vertical, 6)
-                .padding(.horizontal, Space.s2)
-                .background(
-                    RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
-                        .fill(c.subCardFill)
-                        .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(c.subCardBorder, lineWidth: 0.8))
-                )
             }
         }
         .padding(Space.s3)
