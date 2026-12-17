@@ -24,6 +24,13 @@ swiftc -O \
 
 cp "$ROOT_DIR/assets/icons/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 
+# Bundle self-contained deployment payload for first-command in-app RTX bootstrap
+mkdir -p "$RES_DIR/payload/daemon" "$RES_DIR/payload/scripts" "$RES_DIR/payload/assets/icons"
+cp "$ROOT_DIR/daemon/spark_daemon.py" "$RES_DIR/payload/daemon/"
+cp "$ROOT_DIR/daemon/mobile_pwa.html" "$RES_DIR/payload/daemon/"
+cp "$ROOT_DIR/scripts/install_windows_rtx.ps1" "$RES_DIR/payload/scripts/"
+cp "$ROOT_DIR/assets/icons/AppIcon-1024.png" "$RES_DIR/payload/assets/icons/"
+
 cat > "$CONTENTS/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -49,17 +56,28 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
+  <string>1.8.0</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>180</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>LSUIElement</key>
   <true/>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>RTX Spark 需要访问本地网络以连接局域网内的 RTX 工作站，用于实时状态监测与受控任务派发。</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+    <key>NSAllowsArbitraryLoads</key>
+    <true/>
+  </dict>
 </dict>
 </plist>
 PLIST
+
+codesign --force --deep --sign - --identifier dev.rtxspark.macos "$APP_BUNDLE" >/dev/null 2>&1 || true
 
 echo "Built $APP_BUNDLE"

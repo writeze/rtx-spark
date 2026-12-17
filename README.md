@@ -32,17 +32,12 @@
 
 ### Feature Highlights
 
-- **Peak-First, Not Noisy Real-Time:** Polls calmly at 30–60s intervals and highlights **rolling-window peaks** (`Peak 138W · Max 76°`) and significant compute bursts instead of twitching every second.
-- **Deterministic Supervision, Zero Always-On Local Scheduler LLM:** Monitoring, peak aggregation, task queues, virtual desktop detection, and access approvals run in a lightweight, zero-dependency Python daemon. Natural language commands use a **3-tier fallback**:
-  1. Deterministic rule templates (instant, zero LLM cost)
-  2. Optional cloud LLM (only when configured)
-  3. On-demand local LLM fallback via Ollama (only when cloud is unavailable — never resident for supervision)
-- **3-Stage Auditable Pipeline (Natural Language → Intermediate SSH/CLI → Execution):** Type plain language in the 2:1 Liquid Glass card or phone; RTX Spark translates it into an auditable intermediate SSH/CLI command plan (`POST /v1/plan`), then executes safely within allowlisted handlers — no manual SSH terminal juggling.
-- **One-Click Headless Desktop Screenshot (`POST /v1/virtual-desktop/screenshot`):** Tap **Capture Desktop** (or type `"screenshot"`) to snap the virtual desktop screen and stream a PNG straight back to macOS or iPhone without launching remote desktop.
-- **ToDesk Controlled Access Gate & Headless Virtual Desktop Awareness:** Receive a gentle alert when a collaborator requests ToDesk access, approve with a 30-minute auto-expiring TTL (or auto-approve trusted whitelist devices with notification), and track virtual display readiness (`VDD / 1920x1080`) without black-screen guesswork.
-- **On-Demand TTFT & VRAM Diagnostics:** Passively checks Ollama VRAM-vs-RAM spill at zero token cost; runs a tiny 8-token **Time-To-First-Token (TTFT)** & throughput probe strictly on demand.
-- **Cross-Device Ready (macOS + Mobile PWA):** The same lightweight HTTP + SSE daemon powers both the native macOS Liquid Glass app (`RTX Spark.app`) and a responsive mobile Liquid Glass PWA (add to iPhone Home Screen over LAN or Tailscale).
-- **Bilingual (EN / 简体中文) & 4 px Gestalt Spacing:** Instant language switching across macOS UI and mobile PWA, built strictly on the 4 px grid and concentric corner-radius tokens in [`DESIGN.md`](./DESIGN.md).
+- **Unified Morphing Window + Light/Dark Adaptive Theme:** One single desktop window smoothly morphs in place between the quiet `420×200` 2:1 widget and the full control console (`520×640` / Wide `660×640`) with zero corner drift. Defaults to a clean light frosted surface with a 1-click Light/Dark switcher and adjustable readable chat typography (`13–20 pt`).
+- **Tiered Multi-Model Organization (Small Search/Router + Main Reasoning + Vision):** Pairs a lightweight resident small model (e.g., **Tencent Hunyuan 1.8B / 4B GGUF** via `hf.co/...` or `qwen3:4b`) for sub-second routing, local search keyword expansion, and model pulls with a main reasoning model (**Qwen4 `llama.cpp` GGUF**, `qwen3:30b-a3b`, `qwen3:32b`) and a native vision model (`qwen3.8:27b`), preserving small-router VRAM co-residency on 48 GB GPUs. Includes a 1-click **3-Tier Pipeline Test** (`POST /v1/models/architecture/test`) and **Unified All-Model Self-Check** (`POST /v1/models/self-check`).
+- **Multimodal Vision Chat & SQLite Memory:** Capture Mac screen areas (`screencapture -i`), paste screenshots (`⌘V`), or drag-drop images directly into the composer; RTX Spark auto-routes to a vision-capable local model, streams partial replies, and persists up to 120 messages and directory aliases in zero-VRAM SQLite.
+- **Controlled Tools, Dual Stress & Embedded Interactive Virtual Desktop:** Launch local tools (e.g., benchmark/stress suites with automatic UAC fallback to an 88°C-protected headless dual stress), manage ToDesk TTL access gates, and view/click/scroll/type directly on the unlocked RTX virtual desktop inside the console (`GET /v1/virtual-desktop/frame`, `POST /v1/virtual-desktop/input`).
+- **Peak-First, Not Noisy Real-Time:** Polls calmly at 30–60s intervals and highlights **rolling-window peaks** (`Peak 138W · Max 76°`) instead of twitching every second.
+- **Cross-Device Ready & Bilingual (EN / 简体中文):** The same zero-dependency Python HTTP + SSE daemon powers both the native macOS app (`RTX Spark.app`) and the mobile PWA, following the 4 px spacing tokens in [`DESIGN.md`](./DESIGN.md).
 
 ---
 
@@ -51,7 +46,7 @@
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │  Clients (Calm 30s refresh + event-driven SSE, bilingual EN/中文)    │
-│  ├─ macOS Native Liquid Glass App (1:1 184×184, 2:1 388×184, Drawer) │
+│  ├─ macOS Native Liquid Glass App (1:1 200×200, 2:1 420×200, Drawer) │
 │  └─ Mobile Liquid Glass PWA (iPhone/Android via LAN or Tailscale)    │
 └─────────────────────────────────┬────────────────────────────────────┘
                                   │ HTTP REST + SSE (/v1/*) + Bearer Token
@@ -78,12 +73,30 @@ Zero third-party packages required (Python 3.9+ stdlib only):
 # Try immediately in Demo Mode (realistic peaks, task progress, ToDesk approval & TTFT)
 python3 daemon/spark_daemon.py --demo --host 127.0.0.1 --port 7860
 
-# Production on Windows RTX workstation (bind to Tailscale or LAN IP with Bearer token)
+# Option A: Mac-side read-only SSH monitor bridge (zero Windows firewall changes; preserves read-only key)
+python3 daemon/spark_daemon.py \
+  --host 127.0.0.1 \
+  --port 7860 \
+  --interval 30 \
+  --ssh-target "user@192.168.x.x" \
+  --ssh-key "~/.ssh/spark_monitor_key" \
+  --ssh-command "spark-monitor"
+
+# Option B: Production directly on Windows RTX workstation (full real search, controlled exec, TTFT & desktop capture)
+# One-step interactive deploy from macOS (does NOT touch any read-only monitor key):
+./scripts/deploy_to_rtx.sh user@192.168.x.x "D:\Media"
+
+# Or run directly on Windows RTX:
+powershell -ExecutionPolicy Bypass -File scripts\install_windows_rtx.ps1 -RegisterStartup -MediaRoots "D:\Media"
+
+# Manual launch on Windows RTX:
 python3 daemon/spark_daemon.py \
   --host 100.x.x.x \
   --port 7860 \
   --token "your-secret-token" \
   --interval 30 \
+  --allow-exec \
+  --allow-system-control \
   --media-root "D:\Media"
 ```
 
@@ -118,9 +131,11 @@ python3 tests/test_daemon.py
 | `GET /v1/tasks` · `POST /v1/tasks` | List or submit idempotent tasks (`client_request_id`) with attached `command_plan` |
 | `POST /v1/tasks/{id}/refine` · `cancel` | Refine results (e.g. camera originals only) or stop remaining steps while preserving hits |
 | `POST /v1/access/request` · `/{id}/decide` | Trigger ToDesk approval (or whitelist auto-approve), approve with TTL, reject, or revoke |
-| `GET /v1/virtual-desktop` · `POST /prepare` · `POST /screenshot` | Inspect virtual display status, prepare 1080p headless display, or capture & return a desktop PNG (`/v1/screenshots/{id}.png`) |
-| `GET /v1/inference` · `POST /probe` | Passive VRAM spill inspection + optional on-demand TTFT & tok/s probe |
-| `GET /v1/inventory` | Read-only model inventory across Windows and WSL |
+| `GET /v1/virtual-desktop` · `/frame` · `POST /input` · `/screenshot` | Inspect virtual display status, stream live desktop frames, send click/scroll/type/hotkey input, or capture a desktop PNG |
+| `GET/POST /v1/models/self-check` · `/pull` · `/architecture` · `/architecture/test` | Unified self-check across Ollama & `llama.cpp` GGUF, background model pull (Ollama & `hf.co` GGUF), 3-tier role topology & live pipeline test |
+| `GET /v1/tools` · `POST /v1/tools/launch` · `/stop` | Discover and launch controlled local tools or 88°C-protected headless dual stress |
+| `GET /v1/media/preview` · `GET /v1/media/download` | Authorized-root media thumbnail/text preview and streaming file fetch |
+| `GET /v1/inference` · `POST /probe` · `GET /v1/inventory` | Passive VRAM spill inspection, on-demand TTFT/throughput probe, and unified Ollama + `llama.cpp` inventory |
 
 ---
 

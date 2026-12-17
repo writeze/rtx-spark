@@ -34,17 +34,11 @@
 
 ### 核心特性一览
 
-- **去实时常态化，高峰峰值凸显：** 默认每 30–60 秒低频汇总，像天气卡片的“最高 / 最低”一样只标出时间窗内的**功耗峰值与最高温度**（`峰值 138W · 最高 76°`），波形图弱化平稳基线，仅高亮算力波峰。
-- **确定性服务管监管，不常驻本地调度大模型：** 采集、峰值聚合、任务队列、虚拟屏检测和放行审批全部由零依赖 Python 轻量服务承担，不额外占显存。自然语言指令采用**三级兜底解析**：
-  1. 确定性规则模板（零模型等待）
-  2. 可选云端模型（仅在配置后按需调用）
-  3. 无云端模型时由本地 Ollama 大模型按需兜底解析，用完交回控制服务执行
-- **三层透明执行链路（自然语言 → 中间 SSH/命令行 → 受控执行）：** 在 2:1 展开卡片或手机端输入自然语言，系统先生成透明可核查的中间 SSH/CLI 命令计划（`POST /v1/plan`），再按白名单受控执行，既免去手动开 SSH，又不做黑盒操作。
-- **无屏虚拟桌面一键截屏回传（`POST /v1/virtual-desktop/screenshot`）：** 点一下“一键截屏回传”（或直接输入“截一张桌面图”），把 RTX 虚拟桌面画面直接传回 Mac 或手机预览，不用专门开远程桌面确认界面状态。
-- **ToDesk 放行审批与无屏虚拟桌面感知：** 有人请求通过 ToDesk 接入时收到轻提醒，一键放行（默认 30 分钟到期自动收回），或对白名单设备自动放行并通知；同时实时感知无屏虚拟显示器（VDD）与远控占用状态。
-- **首字延迟（TTFT）与显存溢出按需诊断：** 默认关闭自动 Token 探测，不浪费显存与算力；被动识别 Ollama 模型是否溢出到系统内存，需要时一键执行 8-token 轻探测获取首字延迟（ms）与吞吐（tok/s）。
-- **Mac 与手机同一套接口：** 轻量 HTTP + SSE 服务同时驱动原生 macOS Liquid Glass 应用（`RTX Spark.app`）和手机端 Liquid Glass PWA（Safari 添加到主屏幕，经局域网或 Tailscale 即可在手机操控）。
-- **中英双语 & 4 px 格式塔间距体系：** 支持中英即时切换，严格遵循 [`DESIGN.md`](./DESIGN.md) 的 4 px 倍数间距、同心圆角（`28 - 16 = 12 px`）和网格对齐（`184 × 2 + 20 = 388 px`）。
+- **一体化形变主窗口 + 浅色/深色主题切换：** 单窗口在 `420×200` 2:1 小组件与 `520×640` / 加宽 `660×640` 控制台之间原地展开与收起（锚定左上角不漂移）。默认采用清爽纯净浅白配色，支持一键切换深色夜幕，并支持 `A-/A+` 调节对话字号（13–20 pt）。
+- **多模型分层组织架构（小模型检索调度 + 主力推理 + 视觉看图）：** 支持通过 Ollama / HuggingFace GGUF 一键拉取轻量检索与调度小模型（如**腾讯混元 1.8B / 4B**、`qwen3:4b`），负责语义路由、本地素材扩词与拉取解析；主力层支持 **Qwen4（`llama.cpp` GGUF）**、Qwen3 等大模型，视觉层自动路由至支持看图的本地模型（如 `qwen3.8:27b`）。在 48 GB 显存下支持小模型与主力模型并存不互相驱逐，内置「全链路跑通测试」与「全部模型统一自检」。
+- **多模态看图对话与零显存本地记忆：** 对话框支持系统框选截图、剪贴板 `⌘V` 贴图、本地选图和拖拽图片，自动切换至支持视觉的模型并流式返回结果；SQLite 本地记忆保留最近 120 条对话与自定义目录别名。
+- **受控工具启动、无屏双烤与内嵌交互式虚拟桌面：** 支持自然语言启动本机压测/工具（遇到 Windows UAC 弹窗时自动切换内置 88°C 温控无屏双烤），提供 ToDesk 限时放行审批，并在「虚拟屏与操控」页内置画面显示与单击/双击/右键/滚轮/键盘输入操控。
+- **峰值凸显与双端协同：** 默认 30 秒低频采样并凸显时间窗高点，零依赖 Python 标准库服务同时驱动 macOS 原生应用与手机端 PWA，遵循 [`DESIGN.md`](./DESIGN.md) 的 4 px 间距规范。
 
 ---
 
@@ -58,12 +52,30 @@
 # 本地演示模式（内置峰值波形、找素材任务、ToDesk 待放行与 TTFT 诊断数据）
 python3 daemon/spark_daemon.py --demo --host 127.0.0.1 --port 7860
 
-# Windows RTX 工作站正式运行（仅绑定局域网或 Tailscale 地址并启用访问令牌）
+# 方式 A：在 Mac 端通过只读 SSH 监控密钥桥接 RTX（无需改动 Windows 防火墙或升级只读密钥权限）
+python3 daemon/spark_daemon.py \
+  --host 127.0.0.1 \
+  --port 7860 \
+  --interval 30 \
+  --ssh-target "user@192.168.x.x" \
+  --ssh-key "~/.ssh/spark_monitor_key" \
+  --ssh-command "spark-monitor"
+
+# 方式 B：直接在 Windows RTX 工作站运行（解锁真实目录素材检索、受控命令执行、模型测速与截屏）
+# 从 Mac 终端一键交互式部署（不触碰原有只读监控密钥）：
+./scripts/deploy_to_rtx.sh user@192.168.x.x "D:\Media"
+
+# 或在 Windows RTX 本机直接运行安装脚本（自动配置仅局域网防火墙、随机 Token 与开机自启）：
+powershell -ExecutionPolicy Bypass -File scripts\install_windows_rtx.ps1 -RegisterStartup -MediaRoots "D:\Media"
+
+# 手动启动参数示例：
 python3 daemon/spark_daemon.py \
   --host 100.x.x.x \
   --port 7860 \
   --token "your-secret-token" \
   --interval 30 \
+  --allow-exec \
+  --allow-system-control \
   --media-root "D:\Media"
 ```
 
@@ -98,9 +110,11 @@ python3 tests/test_daemon.py
 | `GET /v1/tasks` · `POST /v1/tasks` | 查询或幂等提交任务（附完整 `command_plan` 与三层执行记录） |
 | `POST /v1/tasks/{id}/refine` · `cancel` | 追加筛选条件（如只留相机原片）或停止剩余步骤并保留已有结果 |
 | `POST /v1/access/request` · `/{id}/decide` | 发起 ToDesk 接入请求（或白名单自动放行）、一键限时放行、拒绝或立即收回 |
-| `GET /v1/virtual-desktop` · `POST /prepare` · `POST /screenshot` | 查询虚拟屏与远控状态、按需准备 1080p 虚拟屏，或一键截屏回传 PNG（`/v1/screenshots/{id}.png`） |
-| `GET /v1/inference` · `POST /probe` | 被动检测显存溢出 + 可选按需首字延迟（TTFT）与吞吐探测 |
-| `GET /v1/inventory` | Windows 与 WSL 下的模型只读盘点 |
+| `GET /v1/virtual-desktop` · `/frame` · `POST /input` · `/screenshot` | 查询虚拟屏与远控状态、拉取内嵌实时画面、发送鼠标/滚轮/键盘操控，或一键截屏回传 |
+| `GET/POST /v1/models/self-check` · `/pull` · `/architecture` · `/architecture/test` | Ollama + `llama.cpp` 全量模型自检、后台拉取模型（支持 Ollama 与 `hf.co` GGUF）、三层角色分工与全链路跑通测试 |
+| `GET /v1/tools` · `POST /v1/tools/launch` · `/stop` | 发现并受控启动本机工具或内置 88°C 温控无屏双烤压测 |
+| `GET /v1/media/preview` · `GET /v1/media/download` | 授权目录内文件预览与原片流式取回（严格边界校验） |
+| `GET /v1/inference` · `POST /probe` · `GET /v1/inventory` | 显存溢出检测、按需首字延迟/吞吐实测，以及 Ollama + `llama.cpp` 统一模型盘点 |
 
 ---
 

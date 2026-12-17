@@ -221,6 +221,328 @@ class TestSparkDaemon(unittest.TestCase):
         _, summary = self._req("/v1/summary")
         self.assertIsNotNone(summary["virtual_desktop"].get("latest_screenshot"))
 
+    def test_ssh_monitor_payload_parsing_and_get_plan(self) -> None:
+        raw_clixml = (
+            "#< CLIXML\n"
+            '{"w":1.2,"t":27.44,"g":0,"mem":936,"total":49152,'
+            '"jobs":["ollama   PID 21420   18 MB","python PID 999 512 MB"],'
+            '"models":["qwen4"]}\n'
+            '<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"></Objs>\n'
+        )
+        obj = spark_daemon.SparkState._parse_ssh_monitor_payload(raw_clixml)
+        self.assertIsNotNone(obj)
+        assert obj is not None
+        self.assertEqual(obj["total"], 49152)
+        self.assertEqual(obj["models"], ["qwen4"])
+
+        jobs = spark_daemon.SparkState._parse_job_lines(obj["jobs"])
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(jobs[0], {"name": "ollama", "pid": 21420, "ram_mb": 18})
+        self.assertEqual(jobs[1], {"name": "python", "pid": 999, "ram_mb": 512})
+
+        # GET /v1/plan query string path works without NameError
+        code, planned = self._req("/v1/plan?prompt=screenshot")
+        self.assertEqual(code, 200)
+        self.assertEqual(planned["spec"]["type"], "desktop_screenshot")
+
+        # Non-demo offline state reports offline truthfully instead of idle
+        tmp_db = os.path.join(self.tmpdir.name, "offline_test.db")
+        offline_state = spark_daemon.SparkState(
+            spark_daemon.DaemonConfig(demo=False, state_db=tmp_db)
+        )
+        summary = offline_state.build_summary()
+        self.assertEqual(summary["node_state"], "offline")
+        self.assertFalse(summary["collector_online"])
+
+        # Non-demo mode without --media-root must NOT fabricate fake demo results
+        task, created = offline_state.submit_task({"prompt": "找一下素材"})
+        self.assertTrue(created)
+        time.sleep(0.15)
+        saved = offline_state.tasks[task["id"]]
+        self.assertEqual(saved["status"], "blocked")
+        self.assertEqual(saved["results"], [])
+
+    def test_smart_folder_search_and_controlled_exec(self) -> None:
+        # 1. Chinese conversational prompt extracts meaningful target keywords
+        kws = spark_daemon.SparkState._extract_search_keywords("帮我看一下 tr 助手那边有什么素材")
+        self.assertEqual(kws, ["tr", "助手"])
+
+        # 2. Folder-path search matches files inside a matching folder name
+        tr_dir = os.path.join(self.tmpdir.name, "TR助手_项目")
+        os.makedirs(tr_dir, exist_ok=True)
+        clip_path = os.path.join(tr_dir, "A001_Interview_RAW.mov")
+        with open(clip_path, "wb") as f:
+            f.write(b"0" * 2048)
+
+        db_exec = os.path.join(self.tmpdir.name, "exec_test.db")
+        st_exec = spark_daemon.SparkState(
+            spark_daemon.DaemonConfig(
+                demo=False,
+                media_roots=(self.tmpdir.name,),
+                state_db=db_exec,
+                allow_exec=True,
+            )
+        )
+        t_search, _ = st_exec.submit_task({"prompt": "帮我看一下 tr 助手那边有什么素材"})
+        time.sleep(0.25)
+        done_search = st_exec.tasks[t_search["id"]]
+        self.assertEqual(done_search["status"], "completed")
+        self.assertTrue(any(r["filename"] == "A001_Interview_RAW.mov" for r in done_search["results"]))
+
+        # 3. Controlled shell_exec executes cleanly when allow_exec=True
+        t_cmd, _ = st_exec.submit_task({"prompt": "cmd: echo SPARK_EXEC_OK"})
+        time.sleep(0.25)
+        done_cmd = st_exec.tasks[t_cmd["id"]]
+        self.assertEqual(done_cmd["status"], "completed")
+        self.assertEqual(done_cmd["command_plan"]["execution"]["exit_code"], 0)
+        self.assertIn("SPARK_EXEC_OK", done_cmd["command_plan"]["execution"]["output"])
+
+        # 4. Controlled shell_exec is blocked cleanly when allow_exec=False
+        db_ro = os.path.join(self.tmpdir.name, "ro_exec_test.db")
+        st_ro = spark_daemon.SparkState(
+            spark_daemon.DaemonConfig(demo=False, state_db=db_ro, allow_exec=False)
+        )
+        t_blk, _ = st_ro.submit_task({"prompt": "cmd: echo SHOULD_BLOCK"})
+        time.sleep(0.2)
+        self.assertEqual(st_ro.tasks[t_blk["id"]]["status"], "blocked")
+
+        # 5. Natural Chinese desktop check routes to desktop_screenshot & never fabricates PNG in real mode
+        spec_desk = st_ro.parse_prompt_to_task("帮我看一下 现在桌面怎么样了")
+        self.assertEqual(spec_desk["type"], "desktop_screenshot")
+        shot_real = st_ro.capture_virtual_desktop_screenshot()
+        self.assertFalse(shot_real["ok"])
+        self.assertIsNone(shot_real["url"])
+        self.assertEqual(shot_real["error"], "needs_rtx_deploy")
+        vd_real = st_ro.prepare_virtual_desktop()
+        self.assertFalse(vd_real["ok"])
+        self.assertFalse(vd_real["display_ready"])
+
+    def test_llm_chat_routing_and_memory_lifecycle(self) -> None:
+        # Normal conversation & status questions route to llm_chat instead of literal media_search
+        for prompt in ("可以的", "你好，现在显存和温度怎么样？", "这台机器适合跑哪个模型"):
+            _, planned = self._req("/v1/plan", "POST", {"prompt": prompt})
+            self.assertEqual(planned["spec"]["type"], "llm_chat", msg=f"Expected llm_chat for: {prompt}")
+            self.assertIn("ollama chat", planned["command_plan"]["intermediate_command"])
+
+        # Submitting a chat task executes, returns reply, and stores short-term chat memory
+        code, created = self._req("/v1/tasks", "POST", {"prompt": "可以的，帮我确认下状态"})
+        self.assertEqual(code, 201)
+        tid = created["task"]["id"]
+        time.sleep(0.25)
+        _, tasks_resp = self._req("/v1/tasks")
+        chat_task = next(t for t in tasks_resp["tasks"] if t["id"] == tid)
+        self.assertEqual(chat_task["status"], "completed")
+        self.assertTrue(chat_task.get("reply"))
+        _, summary = self._req("/v1/summary")
+        self.assertGreaterEqual(summary["memory"]["chat_turns"], 1)
+
+        _, mem = self._req("/v1/memory")
+        self.assertGreaterEqual(mem["chat_turns"], 1)
+
+        _, cleared = self._req("/v1/memory/clear", "POST", {})
+        self.assertEqual(cleared["chat_turns"], 0)
+
+    def test_workspace_alias_memory_and_alias_first_search(self) -> None:
+        alias_dir = os.path.join(self.tmpdir.name, "Studio_TR_Clips")
+        os.makedirs(alias_dir, exist_ok=True)
+        clip = os.path.join(alias_dir, "B009_Scene_RAW.MOV")
+        with open(clip, "wb") as f:
+            f.write(b"RAWCLIPDATA")
+
+        # Natural-language alias registration persists to SQLite memory
+        code, created = self._req("/v1/tasks", "POST", {"prompt": f"记住 tr助手 在 {alias_dir}"})
+        self.assertEqual(code, 201)
+        self.assertEqual(created["task"]["type"], "save_alias")
+        time.sleep(0.15)
+
+        _, mem = self._req("/v1/memory")
+        self.assertEqual(mem["aliases"].get("tr助手"), alias_dir)
+
+        # Follow-up search referencing the alias scopes directly to that directory
+        code2, search_task = self._req("/v1/tasks", "POST", {"prompt": "帮我看一下 tr助手 那边有什么素材"})
+        self.assertEqual(code2, 201)
+        self.assertEqual(search_task["task"]["type"], "media_search")
+        time.sleep(0.25)
+        _, res = self._req(f"/v1/tasks/{search_task['task']['id']}/results")
+        self.assertTrue(any(r["filename"] == "B009_Scene_RAW.MOV" for r in res["results"]))
+
+        # Delete alias via API
+        _, after_del = self._req("/v1/memory/alias", "POST", {"action": "delete", "alias": "tr助手"})
+        self.assertNotIn("tr助手", after_del["aliases"])
+
+    def test_media_preview_download_and_path_boundary(self) -> None:
+        from urllib.parse import quote
+
+        note_path = os.path.join(self.media_dir, "captions.srt")
+        sample_content = "1\n00:00:01,000 --> 00:00:04,000\nRTX Spark live caption check.\n"
+        with open(note_path, "w", encoding="utf-8") as f:
+            f.write(sample_content)
+
+        # 1. Authorized text preview returns JSON snippet
+        code, prev = self._req(f"/v1/media/preview?path={quote(note_path)}")
+        self.assertEqual(code, 200)
+        self.assertEqual(prev["kind"], "text")
+        self.assertIn("RTX Spark live caption check", prev["snippet"])
+
+        # 2. Authorized download streams exact bytes
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        dl_req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/media/download?path={quote(note_path)}",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        with opener.open(dl_req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("captions.srt", resp.headers.get("Content-Disposition", ""))
+            self.assertEqual(resp.read().decode("utf-8"), sample_content)
+
+        # 3. Unauthorized path outside media_roots is rejected with 403
+        outside_path = os.path.join(self.tmpdir.name, "secret.txt")
+        with open(outside_path, "w", encoding="utf-8") as f:
+            f.write("DO_NOT_LEAK")
+        with self.assertRaises(urllib.error.HTTPError) as ctx_prev:
+            self._req(f"/v1/media/preview?path={quote(outside_path)}")
+        self.assertEqual(ctx_prev.exception.code, 403)
+        with self.assertRaises(urllib.error.HTTPError) as ctx_dl:
+            self._req(f"/v1/media/download?path={quote(outside_path)}")
+        self.assertEqual(ctx_dl.exception.code, 403)
+
+    def test_todesk_tray_not_promoted_as_headline_proc(self) -> None:
+        db_idle = os.path.join(self.tmpdir.name, "idle_proc.db")
+        st = spark_daemon.SparkState(spark_daemon.DaemonConfig(demo=False, state_db=db_idle))
+        st.collector_online = True
+        st.samples = [{"ts": time.time(), "hhmm": "10:00", "power_w": 1.0, "temp_c": 27.0, "gpu_util": 0.0, "vram_used_gb": 0.8, "vram_total_gb": 48.0, "is_peak": False}]
+        st.external_processes = [
+            {"name": "ToDesk", "pid": 23076, "ram_mb": 203},
+            {"name": "ollama", "pid": 21420, "ram_mb": 18},
+        ]
+        summary = st.build_summary()
+        self.assertIn("ollama", summary["headline_zh"])
+        self.assertNotIn("ToDesk", summary["headline_zh"])
+
+    def test_vision_attachment_self_check_and_controlled_tools(self) -> None:
+        import base64
+
+        # 1. Multimodal screenshot attachment in POST /v1/tasks persists thumbnail & chat_history
+        tiny_png_path = os.path.join(self.tmpdir.name, "tiny_att.png")
+        spark_daemon._generate_demo_desktop_png(tiny_png_path, width=64, height=36)
+        with open(tiny_png_path, "rb") as f_png:
+            b64_img = base64.b64encode(f_png.read()).decode("ascii")
+
+        code, created = self._req("/v1/tasks", "POST", {"prompt": "帮我看看这张截图", "images": [b64_img]})
+        self.assertEqual(code, 201)
+        self.assertEqual(created["task"]["type"], "llm_chat")
+        atts = created["task"].get("attachments") or []
+        self.assertEqual(len(atts), 1)
+        self.assertTrue(atts[0]["url"].startswith("/v1/screenshots/att_"))
+        time.sleep(0.2)
+
+        # Attachment URL is retrievable with Bearer auth
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req_att = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{atts[0]['url']}",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        with opener.open(req_att, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Type"), "image/png")
+
+        _, summary = self._req("/v1/summary")
+        self.assertTrue(any(m.get("attachments") for m in summary.get("chat_history") or []))
+
+        # 2. Unified model self-check endpoint & natural-language trigger
+        code_sc, sc = self._req("/v1/models/self-check", "POST", {"mode": "static"})
+        self.assertEqual(code_sc, 200)
+        self.assertGreaterEqual(len(sc["results"]), 3)
+        self.assertTrue(any(r.get("supports_vision") for r in sc["results"]))
+
+        code_sc_nl, sc_task = self._req("/v1/tasks", "POST", {"prompt": "帮我做一下全部模型自检"})
+        self.assertEqual(code_sc_nl, 201)
+        self.assertEqual(sc_task["task"]["type"], "model_self_check")
+
+        # 3. Controlled natural language tool launch (图吧工具箱 / 双烤) & stop
+        code_tl, tools_resp = self._req("/v1/tools")
+        self.assertEqual(code_tl, 200)
+        self.assertTrue(any(t["id"] == "tuba" for t in tools_resp["tools"]))
+
+        code_app, app_task = self._req("/v1/tasks", "POST", {"prompt": "帮我启动双烤测试，打开图吧工具箱"})
+        self.assertEqual(code_app, 201)
+        self.assertEqual(app_task["task"]["type"], "app_action")
+        time.sleep(0.2)
+        _, sum_active = self._req("/v1/summary")
+        self.assertTrue(sum_active["stress_state"]["active"])
+
+        code_stop, stop_task = self._req("/v1/tasks", "POST", {"prompt": "停止双烤"})
+        self.assertEqual(code_stop, 201)
+        time.sleep(0.2)
+        _, sum_stopped = self._req("/v1/summary")
+        self.assertFalse(sum_stopped["stress_state"]["active"])
+
+        # 4. Model pull endpoint validates tags and tracks progress
+        with self.assertRaises(urllib.error.HTTPError) as ctx_bad_tag:
+            self._req("/v1/models/pull", "POST", {"model": "bad tag; rm -rf /"})
+        self.assertEqual(ctx_bad_tag.exception.code, 400)
+        code_pull, pull_resp = self._req("/v1/models/pull", "POST", {"model": "qwen3:4b"})
+        self.assertEqual(code_pull, 202)
+        self.assertEqual(pull_resp["model"], "qwen3:4b")
+        time.sleep(0.4)
+        _, pull_done = self._req("/v1/models/pull")
+        self.assertEqual(pull_done["status"], "completed")
+        self.assertEqual(pull_done["percent"], 100)
+
+        # 5. Interactive virtual desktop live frame & remote input control
+        req_frame = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/virtual-desktop/frame?w=640&q=70",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        with opener.open(req_frame, timeout=5) as fr:
+            self.assertEqual(fr.status, 200)
+            self.assertTrue(fr.headers.get("Content-Type", "").startswith("image/"))
+
+        c_clk, clk_res = self._req("/v1/virtual-desktop/input", "POST", {"action": "click", "x": 0.5, "y": 0.5})
+        self.assertEqual(c_clk, 200)
+        self.assertTrue(clk_res["ok"])
+
+        c_key, key_res = self._req("/v1/virtual-desktop/input", "POST", {"action": "key", "key": "win"})
+        self.assertEqual(c_key, 200)
+        self.assertTrue(key_res["ok"])
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx_bad_act:
+            self._req("/v1/virtual-desktop/input", "POST", {"action": "rm_rf"})
+        self.assertEqual(ctx_bad_act.exception.code, 409)
+
+    def test_tiered_model_architecture_and_tencent_small_pull(self) -> None:
+        # 1. Model architecture exposes 3 roles + VRAM co-residency budget
+        code_arch, arch = self._req("/v1/models/architecture")
+        self.assertEqual(code_arch, 200)
+        self.assertIn("router_search", arch["roles"])
+        self.assertIn("main_reasoning", arch["roles"])
+        self.assertIn("vision", arch["roles"])
+        self.assertTrue(arch["co_resident_ok"])
+
+        # 2. Manual role assignment + reset to auto
+        code_role, updated = self._req("/v1/models/role", "POST", {"role": "router_search", "model": "qwen4:14b-q4_K_M"})
+        self.assertEqual(code_role, 200)
+        self.assertEqual(updated["roles"]["router_search"]["model"], "qwen4:14b-q4_K_M")
+        self._req("/v1/models/role", "POST", {"role": "router_search", "model": "auto"})
+
+        # 3. Natural-language Tencent Hunyuan 1.8B small model pull resolves verified hf.co GGUF tag
+        code_plan, planned = self._req("/v1/plan", "POST", {"prompt": "帮我拉取腾讯混元 1.8B 小模型负责搜索"})
+        self.assertEqual(code_plan, 200)
+        self.assertEqual(planned["spec"]["type"], "model_pull")
+        self.assertEqual(
+            planned["spec"]["conditions"]["model"],
+            "hf.co/bartowski/tencent_Hunyuan-1.8B-Instruct-GGUF:Q4_K_M",
+        )
+
+        # 4. Live 3-stage architecture pipeline test completes cleanly
+        code_test, started = self._req("/v1/models/architecture/test", "POST", {})
+        self.assertEqual(code_test, 202)
+        time.sleep(0.45)
+        _, arch_after = self._req("/v1/models/architecture")
+        self.assertFalse(arch_after["last_test"]["running"])
+        self.assertTrue(arch_after["last_test"]["ok"])
+        self.assertEqual(len(arch_after["last_test"]["stages"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
