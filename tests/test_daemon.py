@@ -553,7 +553,19 @@ class TestSparkDaemon(unittest.TestCase):
         self.assertEqual(c_res["status"], "cancelled")
         self.assertIn("vram_strategy", arch)
 
-        # 4. Live 3-stage architecture pipeline test completes cleanly
+        # 4. Advantage Hybrid preset (Local small + Cloud flagship + Local vision) applies cleanly
+        preset_ids = [p["id"] for p in (arch.get("presets") or [])]
+        self.assertIn("advantage_hybrid", preset_ids)
+        code_adv, adv = self._req("/v1/models/architecture/apply", "POST", {"preset_id": "advantage_hybrid"})
+        self.assertEqual(code_adv, 200)
+        self.assertEqual(adv["vram_strategy"], "cloud_hybrid")
+        self.assertEqual(adv["roles"]["main_reasoning"]["model"], "cloud:qwen4-max")
+        code_cplan, cplan = self._req("/v1/plan", "POST", {"prompt": "分析下架构"})
+        self.assertEqual(code_cplan, 200)
+        self.assertIn("cloud-api chat", cplan["command_plan"]["intermediate_command"])
+        self._req("/v1/models/role", "POST", {"role": "reset_all"})
+
+        # 5. Live 3-stage architecture pipeline test completes cleanly
         code_test, started = self._req("/v1/models/architecture/test", "POST", {})
         self.assertEqual(code_test, 202)
         time.sleep(0.45)

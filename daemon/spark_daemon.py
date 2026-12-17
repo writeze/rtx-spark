@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
-VERSION = "1.8.3"
+VERSION = "1.9.0"
 ALLOWED_SERVICE_ACTIONS = {"todesk_start", "todesk_stop", "virtual_display_prepare", "desktop_screenshot"}
 
 
@@ -311,6 +311,7 @@ class SparkState:
         self._pull_resp: Any = None
         self.role_overrides: dict[str, str] = {}
         self._inventory_cache: tuple[float, dict[str, Any]] | None = None
+        self._cloud_models_cache: tuple[float, list[dict[str, Any]]] | None = None
         self.architecture_test_state: dict[str, Any] = {
             "running": False,
             "ok": None,
@@ -1420,6 +1421,101 @@ class SparkState:
             return candidates[0][1]
         return shutil.which(exe_name)
 
+    def _resolve_cloud_gateway(self) -> tuple[str, str] | None:
+        """Resolves an OpenAI-compatible Cloud API gateway (explicit CLI/env or local desktop gateway config; key stays strictly in memory)."""
+        if self.cfg.cloud_api_url and self.cfg.cloud_api_key:
+            base = self.cfg.cloud_api_url.rstrip("/")
+            if base.endswith("/chat/completions"):
+                base = base[: -len("/chat/completions")]
+            if base.endswith("/v1"):
+                base = base[:-3]
+            return (base, self.cfg.cloud_api_key)
+        cfg_candidates: list[str] = []
+        env_cfg = os.environ.get("SPARK_CLOUD_CONFIG_FILE", "").strip()
+        if env_cfg:
+            cfg_candidates.append(os.path.expanduser(env_cfg))
+        if platform.system() == "Windows":
+            appdata = os.environ.get("APPDATA", "")
+            if appdata:
+                cfg_candidates.append(os.path.join(appdata, "TokenRouterDesktop", "account.json"))
+        for path in cfg_candidates:
+            if not path or not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "r", encoding="utf-8-sig") as f:
+                    d = json.loads(f.read())
+                site = str(d.get("site") or d.get("base_url") or d.get("api_url") or "").strip().rstrip("/")
+                key = str(d.get("api_key") or d.get("key") or "").strip()
+                if site.startswith("http") and key:
+                    if site.endswith("/v1"):
+                        site = site[:-3]
+                    return (site, key)
+            except Exception:
+                continue
+        return None
+
+    def _discover_cloud_models(self) -> list[dict[str, Any]]:
+        """Discovers top cloud models from the configured OpenAI-compatible gateway (cached 60s, 0 GB local VRAM)."""
+        if self.cfg.demo:
+            return [
+                {
+                    "name": "cloud:qwen4-max",
+                    "cloud_model_id": "qwen4-max",
+                    "backend": "cloud_api",
+                    "location": "cloud",
+                    "size_gb": 0.0,
+                    "quant": "Cloud API",
+                    "state": "ready",
+                    "runnable": True,
+                    "capabilities": ["completion", "tools", "thinking"],
+                    "supports_vision": False,
+                }
+            ]
+        if self.cfg.ssh_monitor_target:
+            return []
+        now = time.time()
+        if self._cloud_models_cache is not None and (now - self._cloud_models_cache[0]) < 60.0:
+            return list(self._cloud_models_cache[1])
+        gw = self._resolve_cloud_gateway()
+        if not gw:
+            self._cloud_models_cache = (now, [])
+            return []
+        site, api_key = gw
+        out: list[dict[str, Any]] = []
+        try:
+            req = urllib.request.Request(
+                f"{site}/v1/models",
+                headers={"Authorization": f"Bearer {api_key}", "User-Agent": f"RTXSpark/{VERSION}"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            raw_ids = [str(m.get("id") or "").strip() for m in (data.get("data") or []) if m.get("id")]
+            priority = ("qwen4-max", "hy4", "deepseek-v4.1-flash", "kimi-k3.1-pro", "glm-5.3", "qwen3.8-max", "hy4-flash")
+            picked: list[str] = [p for p in priority if p in raw_ids]
+            for rid in raw_ids:
+                if rid not in picked and len(picked) < 6:
+                    picked.append(rid)
+            for rid in picked[:6]:
+                out.append(
+                    {
+                        "name": f"cloud:{rid}",
+                        "cloud_model_id": rid,
+                        "backend": "cloud_api",
+                        "location": "cloud",
+                        "size_gb": 0.0,
+                        "quant": "Cloud API",
+                        "state": "ready",
+                        "runnable": True,
+                        "capabilities": ["completion", "tools"],
+                        "supports_vision": False,
+                    }
+                )
+        except Exception:
+            out = []
+        self._cloud_models_cache = (now, out)
+        return list(out)
+
     def _discover_local_gguf_models(self) -> list[dict[str, Any]]:
         """Scans ~/models/* for standalone or split GGUF weights paired with llama-server."""
         models_dir = os.path.join(Path.home(), "models")
@@ -1698,6 +1794,31 @@ class SparkState:
     # ------------------------------------------------------------------
     # Unified Model Self-Check (All Backends Together: Ollama + llama.cpp GGUF)
     # ------------------------------------------------------------------
+    @staticmethod
+    def _short_model_name(name: str | None) -> str:
+        raw = str(name or "").strip()
+        if not raw:
+            return "—"
+        if raw.startswith("cloud:"):
+            return f"☁ {raw[6:]}"
+        low = raw.lower()
+        if "wepocketmodel" in low or "wepocket" in low:
+            return "WePocket-2B"
+        if "hunyuan-1.8b" in low:
+            return "Hunyuan-1.8B"
+        if "hunyuan-4b" in low:
+            return "Hunyuan-4B"
+        if "hunyuan" in low:
+            m = re.search(r"hunyuan[-_]?([0-9.]+b)", low)
+            return f"Hunyuan-{m.group(1).upper()}" if m else "Hunyuan"
+        tail = raw.split("/")[-1]
+        tail = re.sub(r"^(?:tencent|bartowski|qwen)_", "", tail, flags=re.IGNORECASE)
+        tail = re.sub(r"-Instruct-GGUF.*$", "", tail, flags=re.IGNORECASE)
+        tail = re.sub(r"-GGUF.*$", "", tail, flags=re.IGNORECASE)
+        if tail.lower().startswith("qwen4:35b"):
+            return "Qwen4-35B"
+        return tail
+
     def _static_check_one_model(self, m: dict[str, Any], total_vram_gb: float) -> dict[str, Any]:
         name = str(m.get("name") or "")
         backend = str(m.get("backend") or ("ollama" if m.get("location") == "ollama" else "folder"))
@@ -1720,6 +1841,10 @@ class SparkState:
             status = "ok"
             note_zh = f"实测通过 · 首字 {last_run['ttft_ms']} ms · {last_run['tokens_per_sec']} tok/s"
             note_en = f"Verified · TTFT {last_run['ttft_ms']} ms · {last_run['tokens_per_sec']} tok/s"
+        elif backend == "cloud_api":
+            status = "ready"
+            note_zh = "云端 API 就绪 · 0G 本地显存"
+            note_en = "Cloud API ready · 0G local VRAM"
         else:
             status = "ready"
             fit_str = f"{size_gb:.1f}/{total_vram_gb:.0f} GB 显存可装下" if (size_gb and total_vram_gb > 0) else "后端就绪"
@@ -2064,15 +2189,15 @@ class SparkState:
         if not main_entry:
             if self.inference.get("selection_mode") == "manual":
                 sel_e = _by_name(selected)
-                if sel_e and (float(sel_e.get("size_gb") or 0) >= 8.0 or sel_e.get("backend") == "llama_cpp"):
+                if sel_e and (float(sel_e.get("size_gb") or 0) >= 8.0 or sel_e.get("backend") in ("llama_cpp", "cloud_api")):
                     main_entry = sel_e
         if not main_entry and runnable:
-            qwen4 = next((m for m in runnable if "qwen4" in str(m.get("name", "")).lower()), None)
+            qwen4 = next((m for m in runnable if "qwen4" in str(m.get("name", "")).lower() and m.get("backend") != "cloud_api"), None)
             if qwen4:
                 main_entry = qwen4
             else:
-                non_router = [m for m in runnable if not router_entry or m.get("name") != router_entry.get("name")]
-                pool = non_router or runnable
+                local_non_router = [m for m in runnable if m.get("backend") != "cloud_api" and (not router_entry or m.get("name") != router_entry.get("name"))]
+                pool = local_non_router or runnable
                 main_entry = sorted(pool, key=lambda m: float(m.get("size_gb") or 0.0), reverse=True)[0]
 
         # Tier 3: Multimodal Vision Model
@@ -2095,32 +2220,43 @@ class SparkState:
         co_resident_ok = bool(router_entry and main_entry and (combined_gb <= total_vram_gb - 4.0))
         has_dedicated_small = bool(router_entry and float(router_entry.get("size_gb") or 99.0) <= 5.5)
 
-        if all_three_gb > 0 and all_three_gb <= (total_vram_gb - 7.5):
+        cloud_runnable = [m for m in runnable if m.get("backend") == "cloud_api"]
+        main_is_cloud = bool(main_entry and main_entry.get("backend") == "cloud_api")
+
+        if main_is_cloud:
+            vram_strategy = "cloud_hybrid"
+            vram_strategy_zh = "优势布局 · 云端主力"
+            vram_strategy_en = "Advantage · Cloud Main"
+            local_used = round(router_gb + 0.4 + vision_gb, 1)
+            vram_policy_zh = f"云端主力 0G 显存；本地小模型（{round(router_gb + 0.4, 1)}G）+ 视觉（{vision_gb}G）仅占 {local_used}/{total_vram_gb:.0f}G，剩余 {round(max(0.0, total_vram_gb - local_used), 1)}G。"
+            vram_policy_en = f"Cloud main uses 0G VRAM; local small + vision use {local_used}/{total_vram_gb:.0f}G."
+        elif all_three_gb > 0 and all_three_gb <= (total_vram_gb - 7.5):
             vram_strategy = "all_resident"
-            vram_strategy_zh = "三层可同驻显存"
-            vram_strategy_en = "All 3 tiers co-resident"
-            vram_policy_zh = f"小模型（锁定 4K 上下文约 {round(router_gb + 0.4, 1)}G）+ 主力 + 视觉三层合计 {all_three_gb}/{total_vram_gb:.0f}G，48G 显存可直接同驻或毫秒切换。"
-            vram_policy_en = f"Router + Main + Vision total {all_three_gb}/{total_vram_gb:.0f}G; all 3 fit concurrently."
+            vram_strategy_zh = "三层可同驻"
+            vram_strategy_en = "All 3 Resident"
+            vram_policy_zh = f"三层合计 {all_three_gb}/{total_vram_gb:.0f}G，48G 显存可同驻免切换。"
+            vram_policy_en = f"All 3 tiers fit in {all_three_gb}/{total_vram_gb:.0f}G."
         elif co_resident_ok:
             vram_strategy = "router_pinned_mutex_swap"
-            vram_strategy_zh = "小模型常驻 + 主力/视觉自动热切"
-            vram_strategy_en = "Router pinned + Main/Vision mutex swap"
-            vram_policy_zh = f"日常：小模型（约 {round(router_gb + 0.4, 1)}G）与主力（{main_gb}G）并存共占 {combined_gb}G；发截图看图时自动释放主力、保留小模型并拉起视觉（{vision_gb}G），不超 48G。"
-            vram_policy_en = f"Small router stays warm ({round(router_gb + 0.4, 1)}G) with Main ({main_gb}G); Vision ({vision_gb}G) swaps cleanly on image input."
+            vram_strategy_zh = "小模常驻 · 视觉热切"
+            vram_strategy_en = "Router Pinned · Swap Vision"
+            vram_policy_zh = f"小模型 + 主力共占 {combined_gb}/{total_vram_gb:.0f}G；看图时自动释放主力切视觉。"
+            vram_policy_en = f"Router + Main ({combined_gb}G); Vision swaps cleanly on image."
         else:
             vram_strategy = "sequential_swap"
-            vram_strategy_zh = "按需单模轮换"
-            vram_strategy_en = "Sequential on-demand swap"
-            vram_policy_zh = "当前模型体积接近总显存上限，系统按需加载单个模型并在 5 分钟空闲后自动释放。"
-            vram_policy_en = "Models load on demand and auto-release after 5m idle."
+            vram_strategy_zh = "单模轮换"
+            vram_strategy_en = "Sequential Swap"
+            vram_policy_zh = "按需加载单模型，空闲 5 分钟自动释放。"
+            vram_policy_en = "Loads on demand; auto-releases after 5m idle."
 
-        # Build 2 ready-to-compare parallel organization profiles (Hybrid Tencent+Qwen4 vs All-Ollama Tencent+Qwen3-30B-A3B+Vision)
+        # Build 3 concise parallel architecture presets: 混编主力 | 三层同驻 | 优势布局 (Cloud+Local)
         small_cand = sorted(ollama_runnable, key=self._small_router_score)[0] if ollama_runnable else router_entry
-        qwen4_cand = next((m for m in runnable if "qwen4" in str(m.get("name", "")).lower()), None)
+        qwen4_cand = next((m for m in runnable if "qwen4" in str(m.get("name", "")).lower() and m.get("backend") != "cloud_api"), None)
         fast_ollama_main = next(
             (m for m in ollama_runnable if "30b-a3b" in str(m.get("name", "")).lower() or "32b" in str(m.get("name", "")).lower()),
             next((m for m in ollama_runnable if float(m.get("size_gb") or 0) >= 8.0 and not m.get("supports_vision")), None),
         )
+        cloud_main = next((m for m in cloud_runnable if "qwen4" in m["name"].lower() or "hy4" in m["name"].lower()), cloud_runnable[0] if cloud_runnable else None)
         vis_cand = next((m for m in runnable if m.get("supports_vision")), vision_entry)
 
         presets: list[dict[str, Any]] = []
@@ -2129,14 +2265,14 @@ class SparkState:
             presets.append(
                 {
                     "id": "hybrid_qwen4",
-                    "title_zh": "方案 A · 双引擎混编（腾讯小模型 + Qwen4）",
-                    "title_en": "Plan A · Hybrid (Tencent + Qwen4)",
+                    "title_zh": "混编主力",
+                    "title_en": "Hybrid Qwen4",
                     "router": small_cand["name"],
                     "main": qwen4_cand["name"],
                     "vision": vis_cand["name"] if vis_cand else None,
                     "peak_vram_gb": p_a_peak,
-                    "strategy_zh": f"小模型常驻 + Qwen4 主力（共占 {p_a_peak}/{total_vram_gb:.0f}G，看图自动热切）",
-                    "strategy_en": f"Small resident + Qwen4 main ({p_a_peak}/{total_vram_gb:.0f}G, vision swaps)",
+                    "strategy_zh": f"本地 Qwen4 · {p_a_peak:.0f}G",
+                    "strategy_en": f"Local Qwen4 · {p_a_peak:.0f}G",
                     "active": bool(
                         router_entry and main_entry
                         and router_entry.get("name") == small_cand["name"]
@@ -2158,18 +2294,38 @@ class SparkState:
             presets.append(
                 {
                     "id": "ollama_co_resident",
-                    "title_zh": "方案 B · 同引擎三层并存（腾讯 + Qwen3 极速）",
-                    "title_en": "Plan B · All-Ollama Co-Resident",
+                    "title_zh": "三层同驻",
+                    "title_en": "All Resident",
                     "router": small_cand["name"],
                     "main": fast_ollama_main["name"],
                     "vision": vis_cand["name"] if vis_cand else None,
                     "peak_vram_gb": p_b_all,
-                    "strategy_zh": f"三层同引擎共占 {p_b_all}/{total_vram_gb:.0f}G（89 tok/s 极速 + 看图免切换）",
-                    "strategy_en": f"All 3 in Ollama ({p_b_all}/{total_vram_gb:.0f}G, 89 tok/s + instant vision)",
+                    "strategy_zh": f"89t/s 极速 · {p_b_all:.0f}G",
+                    "strategy_en": f"89t/s Fast · {p_b_all:.0f}G",
                     "active": bool(
                         router_entry and main_entry
                         and router_entry.get("name") == small_cand["name"]
                         and main_entry.get("name") == fast_ollama_main["name"]
+                    ),
+                }
+            )
+        if small_cand and cloud_main:
+            p_c_local = round(float(small_cand.get("size_gb") or 0) + float((vis_cand or {}).get("size_gb") or 0), 1)
+            presets.append(
+                {
+                    "id": "advantage_hybrid",
+                    "title_zh": "优势布局",
+                    "title_en": "Advantage",
+                    "router": small_cand["name"],
+                    "main": cloud_main["name"],
+                    "vision": vis_cand["name"] if vis_cand else None,
+                    "peak_vram_gb": p_c_local,
+                    "strategy_zh": f"云端 0G + 本地 {p_c_local:.0f}G",
+                    "strategy_en": f"Cloud 0G + Local {p_c_local:.0f}G",
+                    "active": bool(
+                        router_entry and main_entry
+                        and router_entry.get("name") == small_cand["name"]
+                        and main_entry.get("name") == cloud_main["name"]
                     ),
                 }
             )
@@ -2428,9 +2584,9 @@ class SparkState:
                 if parsed and isinstance(parsed.get("keywords"), list) and len(parsed["keywords"]) >= 1:
                     s1_ok = True
                     kws = ", ".join(str(k) for k in parsed["keywords"][:4])
-                    s1_note_zh = f"{used_m} 路由通过 · {ms} ms · 扩词：[{kws}]"
+                    s1_note_zh = f"{self._short_model_name(used_m)} 通过 · {ms} ms · [{kws}]"
                 else:
-                    s1_note_zh = f"{router_m} 响应解析未返回有效 JSON（{ms} ms）"
+                    s1_note_zh = f"{self._short_model_name(router_m)} 未返回有效 JSON（{ms} ms）"
             stages.append(
                 {
                     "id": "router_search",
@@ -2443,7 +2599,7 @@ class SparkState:
             )
             with self.lock:
                 self.architecture_test_state["stages"] = list(stages)
-                self.architecture_test_state["summary_zh"] = f"阶段 1/3 完成，正在测试主力模型 {main_m or '—'}…"
+                self.architecture_test_state["summary_zh"] = f"1/3 完成，测试主力 {self._short_model_name(main_m)}…"
 
             # Stage 2: Main Reasoning Model Handoff (while keeping small router co-resident when VRAM fits)
             s2_ok = False
@@ -2454,9 +2610,9 @@ class SparkState:
                 s2_ok = probe.get("status") not in ("offline", "error") and probe.get("last_ttft_ms") is not None
                 s2_ms = int(probe.get("last_ttft_ms") or 0)
                 if s2_ok:
-                    s2_note_zh = f"{main_m} 交接通过 · 首字 {s2_ms} ms · {probe.get('last_tokens_per_sec')} tok/s"
+                    s2_note_zh = f"{self._short_model_name(main_m)} 通过 · 首字 {s2_ms} ms · {probe.get('last_tokens_per_sec')} tok/s"
                 else:
-                    s2_note_zh = f"{main_m} 异常：{probe.get('diagnosis_zh') or '无响应'}"
+                    s2_note_zh = f"{self._short_model_name(main_m)} 异常：{probe.get('diagnosis_zh') or '无响应'}"
             stages.append(
                 {
                     "id": "main_reasoning",
@@ -2469,14 +2625,22 @@ class SparkState:
             )
             with self.lock:
                 self.architecture_test_state["stages"] = list(stages)
-                self.architecture_test_state["summary_zh"] = "阶段 2/3 完成，正在核验视觉能力与显存并存余量…"
+                self.architecture_test_state["summary_zh"] = "2/3 完成，核验视觉与显存余量…"
 
             # Stage 3: Vision Capability + Co-Residency VRAM Budget Verification
-            s3_ok = bool(vision_m) and bool(org.get("co_resident_ok"))
-            s3_note_zh = (
-                f"视觉模型 {vision_m or '缺失'} 就绪 · 小模型+主力共占 {vb.get('combined_gb', 0)}/{vb.get('total_gb', 48)} GB"
-                + (f"（余量 {vb.get('headroom_gb', 0)} GB，可并存不驱逐）" if org.get("co_resident_ok") else "（显存偏紧，将按需轮换）")
-            )
+            is_cloud_hybrid = org.get("vram_strategy") == "cloud_hybrid"
+            tot_v = float(vb.get("total_gb") or 48.0)
+            if is_cloud_hybrid:
+                local_used = round(float(vb.get("router_gb") or 0) + 0.4 + float(vb.get("vision_gb") or 0), 1)
+                free_v = round(max(0.0, tot_v - local_used), 1)
+                s3_ok = bool(vision_m) and local_used <= (tot_v - 4.0)
+                s3_note_zh = f"视觉 {self._short_model_name(vision_m)} 就绪 · 云端主力 0G · 本地共占 {local_used}/{tot_v:.0f}G（剩 {free_v}G）"
+            else:
+                s3_ok = bool(vision_m) and bool(org.get("co_resident_ok"))
+                s3_note_zh = (
+                    f"视觉 {self._short_model_name(vision_m)} 就绪 · 本地共占 {vb.get('combined_gb', 0)}/{tot_v:.0f}G"
+                    + (f"（剩 {vb.get('headroom_gb', 0)}G，可并存）" if org.get("co_resident_ok") else "（按需轮换）")
+                )
             stages.append(
                 {
                     "id": "vision_co_residency",
@@ -2489,15 +2653,18 @@ class SparkState:
             )
 
             all_ok = s1_ok and s2_ok and bool(vision_m)
+            rm_s = self._short_model_name(router_m)
+            mm_s = self._short_model_name(main_m)
+            vm_s = self._short_model_name(vision_m)
             summary_zh = (
-                f"三层模型架构全链路跑通：{router_m}（{s1_ms} ms）→ {main_m}（{s2_ms} ms）· 视觉 {vision_m} 就绪"
+                f"全链路通过：{rm_s}（{s1_ms}ms）→ {mm_s}（{s2_ms}ms）· 视觉 {vm_s}"
                 if all_ok
-                else f"联调完成：{sum(1 for x in stages if x['ok'])}/3 阶段通过（请查看下方明细）"
+                else f"联调完成：{sum(1 for x in stages if x['ok'])}/3 通过"
             )
             summary_en = (
-                f"3-tier architecture verified: {router_m} ({s1_ms}ms) -> {main_m} ({s2_ms}ms) + vision {vision_m}"
+                f"Verified: {rm_s} ({s1_ms}ms) -> {mm_s} ({s2_ms}ms) + {vm_s}"
                 if all_ok
-                else f"Pipeline check: {sum(1 for x in stages if x['ok'])}/3 stages passed"
+                else f"Pipeline check: {sum(1 for x in stages if x['ok'])}/3 passed"
             )
             with self.lock:
                 self.architecture_test_state = {
@@ -2834,7 +3001,47 @@ class SparkState:
         token_count = 0
         tps: float | None = None
         try:
-            if backend == "llama_cpp" and entry:
+            if backend == "cloud_api" and entry:
+                gw = self._resolve_cloud_gateway()
+                if not gw:
+                    raise RuntimeError("cloud gateway not configured")
+                site, api_key = gw
+                cloud_id = str(entry.get("cloud_model_id") or model.removeprefix("cloud:"))
+                t0 = time.perf_counter()
+                body = json.dumps(
+                    {
+                        "model": cloud_id,
+                        "messages": [{"role": "user", "content": "Reply with OK."}],
+                        "stream": True,
+                        "max_tokens": 12,
+                        "temperature": 0,
+                    }
+                ).encode("utf-8")
+                req = urllib.request.Request(
+                    f"{site}/v1/chat/completions",
+                    data=body,
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {api_key}",
+                        "User-Agent": f"RTXSpark/{VERSION}",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    for raw_line in resp:
+                        line = raw_line.decode("utf-8", errors="ignore").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        data_part = line[5:].strip()
+                        if data_part == "[DONE]":
+                            break
+                        chunk = json.loads(data_part)
+                        delta = ((chunk.get("choices") or [{}])[0].get("delta") or {})
+                        if delta.get("content") or delta.get("reasoning_content"):
+                            if ttft_ms is None:
+                                ttft_ms = round((time.perf_counter() - t0) * 1000)
+                            token_count += 1
+            elif backend == "llama_cpp" and entry:
                 llama_url = self._ensure_llama_server(entry)
                 t0 = time.perf_counter()
                 body = json.dumps(
@@ -3910,7 +4117,9 @@ class SparkState:
             entry = self._find_model_entry(model)
             backend = str((entry or {}).get("backend") or "ollama")
             vis_flag = " --vision" if cond.get("requires_vision") else ""
-            if backend == "llama_cpp":
+            if backend == "cloud_api":
+                cmd = f'cloud-api chat --model {model}{vis_flag}'
+            elif backend == "llama_cpp":
                 cmd = f'llama-server chat --model {model} --keep-alive {keep_alive}{vis_flag}'
             else:
                 cmd = f'ollama chat --model {model} --keep-alive {keep_alive}{vis_flag}'
@@ -4146,7 +4355,7 @@ class SparkState:
             task["step_label_zh"] = f"正在按需唤醒 {model}{vis_note}…"
             task["step_label_en"] = f"Waking {model} on demand…"
             if "command_plan" in task:
-                cmd_prefix = "llama-server chat" if backend == "llama_cpp" else "ollama chat"
+                cmd_prefix = "cloud-api chat" if backend == "cloud_api" else ("llama-server chat" if backend == "llama_cpp" else "ollama chat")
                 task["command_plan"]["intermediate_command"] = f"{cmd_prefix} --model {model} --keep-alive {keep_alive}" + (" --vision" if images_b64 else "")
             task["updated_at"] = utc_now_iso()
             self._save_task(task)
@@ -4212,7 +4421,58 @@ class SparkState:
                 task["updated_at"] = utc_now_iso()
 
         try:
-            if backend == "llama_cpp":
+            if backend == "cloud_api":
+                gw = self._resolve_cloud_gateway()
+                if not gw:
+                    raise RuntimeError("云端 API 网关未配置")
+                site, api_key = gw
+                cloud_id = str(model_entry.get("cloud_model_id") or model.removeprefix("cloud:"))
+                messages.append({"role": "user", "content": prompt})
+                payload = {
+                    "model": cloud_id,
+                    "messages": messages,
+                    "stream": True,
+                    "max_tokens": 1024,
+                    "temperature": 0.4,
+                }
+                t_req = time.perf_counter()
+                req = urllib.request.Request(
+                    f"{site}/v1/chat/completions",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {api_key}",
+                        "User-Agent": f"RTXSpark/{VERSION}",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    for raw_line in resp:
+                        line = raw_line.decode("utf-8", errors="ignore").strip()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        with self.lock:
+                            if self.tasks[task_id]["status"] == "cancelled":
+                                return
+                        data_part = line[5:].strip()
+                        if data_part == "[DONE]":
+                            break
+                        chunk = json.loads(data_part)
+                        delta = ((chunk.get("choices") or [{}])[0].get("delta") or {})
+                        piece = delta.get("content") or ""
+                        think_piece = delta.get("reasoning_content") or ""
+                        if piece:
+                            if ttft_ms is None:
+                                ttft_ms = round((time.perf_counter() - t_req) * 1000)
+                            content_parts.append(piece)
+                            token_count += 1
+                            _maybe_push_partial()
+                        elif think_piece:
+                            if ttft_ms is None:
+                                ttft_ms = round((time.perf_counter() - t_req) * 1000)
+                            thinking_parts.append(think_piece)
+                            _maybe_push_partial()
+            elif backend == "llama_cpp":
                 llama_url = self._ensure_llama_server(model_entry)
                 if images_b64:
                     user_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
@@ -5008,7 +5268,7 @@ class SparkState:
                     "capabilities": [],
                     "supports_vision": False,
                 }),
-            ]
+            ] + [_enrich(cm) for cm in self._discover_cloud_models()]
             wsl = [
                 _enrich({
                     "name": "deepseek-r1:32b-q4",
@@ -5078,6 +5338,12 @@ class SparkState:
             if gm["name"] not in seen_names:
                 seen_names.add(gm["name"])
                 win_models.append(_enrich(gm))
+
+        # 3. Discover optional OpenAI-compatible Cloud API models (0 GB local VRAM for Advantage Hybrid Layout)
+        for cm in self._discover_cloud_models():
+            if cm["name"] not in seen_names:
+                seen_names.add(cm["name"])
+                win_models.append(_enrich(cm))
 
         res_inv = {"checked_at": utc_now_iso(), "windows": win_models, "wsl": []}
         self._inventory_cache = (time.time(), res_inv)
