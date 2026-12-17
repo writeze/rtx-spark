@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 ALLOWED_SERVICE_ACTIONS = {"todesk_start", "todesk_stop", "virtual_display_prepare", "desktop_screenshot"}
 
 
@@ -400,6 +400,7 @@ class SparkState:
                 "ALTER TABLE chat_memory ADD COLUMN ttft_ms INTEGER",
                 "ALTER TABLE chat_memory ADD COLUMN tokens_per_sec REAL",
                 "ALTER TABLE chat_memory ADD COLUMN attachments_json TEXT",
+                "ALTER TABLE chat_memory ADD COLUMN route_trace TEXT",
             ):
                 try:
                     conn.execute(col_sql)
@@ -430,7 +431,7 @@ class SparkState:
                 self.inference["selected_model"] = self.role_overrides["main_reasoning"]
             rows = list(
                 conn.execute(
-                    "SELECT id, role, content, model_name, ttft_ms, tokens_per_sec, attachments_json, created_at "
+                    "SELECT id, role, content, model_name, ttft_ms, tokens_per_sec, attachments_json, created_at, route_trace "
                     "FROM chat_memory ORDER BY id DESC LIMIT 120"
                 )
             )
@@ -453,6 +454,7 @@ class SparkState:
                         "tokens_per_sec": r[5],
                         "attachments": atts,
                         "created_at": r[7],
+                        "route_trace": r[8],
                     }
                 )
             self.chat_memory = loaded_chat
@@ -491,6 +493,7 @@ class SparkState:
         ttft_ms: int | None = None,
         tokens_per_sec: float | None = None,
         attachments: list[dict[str, Any]] | None = None,
+        route_trace: str | None = None,
     ) -> dict[str, Any] | None:
         text = content.strip()
         atts = attachments or []
@@ -501,9 +504,9 @@ class SparkState:
         with self.lock:
             with self._conn() as conn:
                 cur = conn.execute(
-                    "INSERT INTO chat_memory (role, content, model_name, ttft_ms, tokens_per_sec, attachments_json, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (role, text, model_name, ttft_ms, tokens_per_sec, att_json, created_at),
+                    "INSERT INTO chat_memory (role, content, model_name, ttft_ms, tokens_per_sec, attachments_json, created_at, route_trace) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (role, text, model_name, ttft_ms, tokens_per_sec, att_json, created_at, route_trace),
                 )
                 row_id = cur.lastrowid
                 conn.commit()
@@ -516,6 +519,7 @@ class SparkState:
                 "tokens_per_sec": tokens_per_sec,
                 "attachments": atts,
                 "created_at": created_at,
+                "route_trace": route_trace,
             }
             self.chat_memory.append(entry)
             self.chat_memory = self.chat_memory[-120:]
@@ -770,6 +774,9 @@ class SparkState:
         with self.lock:
             if self.inference.get("selection_mode") == "manual" and self.inference.get("selected_model"):
                 return str(self.inference["selected_model"])
+            pinned_main = self.role_overrides.get("main_reasoning")
+            if pinned_main and (pinned_main in ollama_names or pinned_main in other_runnable):
+                return str(pinned_main)
             loaded = self.inference.get("loaded_models") or []
             if loaded:
                 return str(loaded[0]["name"])
@@ -1469,7 +1476,19 @@ class SparkState:
                     "runnable": True,
                     "capabilities": ["completion", "tools", "thinking"],
                     "supports_vision": False,
-                }
+                },
+                {
+                    "name": "cloud:deepseek-v4.1-flash",
+                    "cloud_model_id": "deepseek-v4.1-flash",
+                    "backend": "cloud_api",
+                    "location": "cloud",
+                    "size_gb": 0.0,
+                    "quant": "Cloud API",
+                    "state": "ready",
+                    "runnable": True,
+                    "capabilities": ["completion", "tools"],
+                    "supports_vision": False,
+                },
             ]
         if self.cfg.ssh_monitor_target:
             return []
@@ -3767,18 +3786,120 @@ class SparkState:
             items = list(self.workspace_aliases.items())
         return [(k, v) for k, v in items if k and k.lower() in low]
 
+    @classmethod
+    def _model_match_aliases(cls, model_name: str) -> list[str]:
+        """Builds lowercase match aliases for local & cloud models (most specific first)."""
+        raw = str(model_name or "").strip()
+        low = raw.lower()
+        aliases: list[str] = [low]
+        if low.startswith("cloud:"):
+            cid = low[6:]
+            aliases.append(cid)
+            if "deepseek-v4.1" in cid:
+                aliases.extend(["deepseek v4.1", "v4.1", "4.1"])
+            elif "qwen4-max" in cid:
+                aliases.extend(["云端qwen4", "云qwen4", "qwen4 max"])
+            elif cid == "hy4":
+                aliases.extend(["云端混元", "云混元", "hy4"])
+            elif cid == "hy4-flash":
+                aliases.extend(["hy4-flash", "hy4 flash"])
+            elif "kimi" in cid:
+                aliases.extend(["kimi", "k3.1", "kimi-k3.1"])
+            elif "glm-5.3" in cid:
+                aliases.extend(["glm-5.3", "glm5.3", "glm", "5.3"])
+            elif "qwen3.8-max" in cid:
+                aliases.extend(["qwen3.8-max", "云端3.8"])
+        else:
+            if "hunyuan-1.8b" in low:
+                aliases.extend(["hunyuan-1.8b", "混元1.8b", "混元 1.8b", "1.8b"])
+            elif "hunyuan-4b" in low:
+                aliases.extend(["hunyuan-4b", "混元4b", "混元 4b", "4b"])
+            elif "wepocket" in low:
+                aliases.extend(["wepocket", "wepocket-2b", "口袋模型"])
+            elif "qwen4:35b" in low:
+                aliases.extend(["qwen4-35b", "本地qwen4", "qwen4 35b", "35b"])
+            elif "qwen3.8:27b" in low:
+                aliases.extend(["qwen3.8-27b", "qwen3.8", "27b"])
+            elif "qwen3:30b" in low:
+                aliases.extend(["qwen3-30b", "30b-a3b", "30b"])
+            elif "qwen3:32b" in low:
+                aliases.extend(["qwen3-32b", "32b"])
+            elif "qwen2.5:7b" in low:
+                aliases.extend(["qwen2.5-7b", "qwen2.5", "7b"])
+        short_clean = cls._short_model_name(raw).replace("☁", "").strip().lower()
+        if short_clean and short_clean not in aliases:
+            aliases.append(short_clean)
+        # Deduplicate while preserving order; sort longer aliases first for specificity
+        uniq = list(dict.fromkeys(a for a in aliases if len(a) >= 3))
+        uniq.sort(key=len, reverse=True)
+        return uniq
+
+    @classmethod
+    def _resolve_explicit_target_model(cls, prompt: str, runnable_models: list[dict[str, Any]]) -> tuple[str | None, str]:
+        """Detects explicit cross-model dispatch like '把问题发给 v4.1 问题 今天什么安排' or '@kimi ...'."""
+        p = prompt.strip()
+        if not p or not runnable_models:
+            return (None, p)
+        low = p.lower()
+        dispatch_pat = re.compile(
+            r"^(?:请|帮我)?(?:把(?:这个|该|上面|这条)?问题|把(?:这|这句)话)?\s*"
+            r"(?:发给|转给|交给|转发给|问一下|问下|让|请|用|调用|切到|切换(?:到|为)?|@)\s*(.+)$",
+            flags=re.IGNORECASE,
+        )
+        m_disp = dispatch_pat.match(p)
+        has_dispatch = bool(m_disp) or any(k in low for k in ("发给", "转给", "交给", "转发给", "问一下", "问下", "切到", "调用", "@"))
+        if not has_dispatch:
+            return (None, p)
+
+        # Build (alias, model_name) pairs sorted by alias length descending so 'qwen4-max' beats 'qwen4'
+        candidates: list[tuple[str, str]] = []
+        for m in runnable_models:
+            mname = str(m.get("name") or "")
+            for al in cls._model_match_aliases(mname):
+                candidates.append((al, mname))
+        candidates.sort(key=lambda x: len(x[0]), reverse=True)
+
+        matched_model: str | None = None
+        matched_alias: str | None = None
+        for al, mname in candidates:
+            # Avoid matching partial digits inside another number (e.g. '4.1' inside '14.12')
+            if re.search(rf"(?<![a-z0-9.]){re.escape(al)}(?![a-z0-9.])", low):
+                matched_model = mname
+                matched_alias = al
+                break
+            if any(ord(ch) > 127 for ch in al) and al in low:
+                matched_model = mname
+                matched_alias = al
+                break
+
+        if not matched_model or not matched_alias:
+            return (None, p)
+
+        # Clean wrapper prefix if prompt starts with dispatch phrase (e.g. '把问题发给 v4.1 问题 今天什么安排' -> '今天什么安排')
+        clean_p = p
+        if m_disp:
+            strip_re = re.compile(
+                r"^(?:请|帮我)?(?:把(?:这个|该|上面|这条)?问题|把(?:这|这句)话)?\s*"
+                r"(?:发给|转给|交给|转发给|问一下|问下|让|请|用|调用|切到|切换(?:到|为)?|@)\s*"
+                rf"(?:云端|本地)?\s*{re.escape(matched_alias)}"
+                r"(?:模型)?[\s,，。:：\-]*(?:问题|帮我|回答|答一下|看看|分析一下|分析|说一下|说说)?[\s,，:：\-]*",
+                flags=re.IGNORECASE,
+            )
+            stripped = strip_re.sub("", p, count=1).strip()
+            if stripped:
+                clean_p = stripped
+        return (matched_model, clean_p)
+
     def _select_chat_model(self, prompt: str = "") -> str:
-        """Selects the best runnable Ollama model; honors explicit model mention in prompt."""
+        """Selects the best runnable model; honors explicit cross-model dispatch (e.g. '发给 v4.1') and org main role."""
         inv = self.get_inventory()
         all_models = (inv.get("windows") or []) + (inv.get("wsl") or [])
-        runnable = [str(m["name"]) for m in all_models if m.get("runnable") or m.get("location") == "ollama"]
-        low = prompt.lower()
-        if low and runnable:
-            for name in runnable:
-                nlow = name.lower()
-                base = nlow.split(":")[0]
-                if nlow in low or (len(base) >= 4 and base in low):
-                    return name
+        runnable_entries = [m for m in all_models if m.get("runnable") or m.get("location") == "ollama"]
+        runnable = [str(m["name"]) for m in runnable_entries]
+        if prompt and runnable_entries:
+            explicit_m, _ = self._resolve_explicit_target_model(prompt, runnable_entries)
+            if explicit_m:
+                return explicit_m
         target = self.resolve_target_model()
         if runnable and target not in runnable:
             return runnable[0]
@@ -4275,23 +4396,33 @@ class SparkState:
         self.append_chat_memory("user", prompt, model_name=model, attachments=attachments)
 
         if self.cfg.demo:
+            explicit_m, clean_prompt = self._resolve_explicit_target_model(prompt, runnable_models)
+            if explicit_m:
+                model = explicit_m
+            effective_prompt = clean_prompt or prompt
+            route_trace = (
+                f"① 组织调度 → {self._short_model_name(model)}（定向转发）"
+                if explicit_m
+                else f"① 组织调度 → ② {self._short_model_name(model)}"
+            )
             time.sleep(0.08)
             img_note = f"（已收到 {len(images_b64)} 张截图并启用视觉分析）" if images_b64 else ""
             reply = (
-                f"当前演示模式（{model}）{img_note}：已收到「{prompt}」。"
+                f"当前演示模式（{model}）{img_note}：已收到「{effective_prompt}」。"
                 f"RTX 显存 {cur['vram_used_gb'] if cur else 1.4}/{cur['vram_total_gb'] if cur else 48.0} GB，"
                 f"已记住 {len(aliases)} 个目录别名。如需绑定目录，可直接输入「记住 别名 在 路径」。"
             )
             dur_ms = round((time.perf_counter() - t0) * 1000)
-            self.append_chat_memory("assistant", reply, model_name=model, ttft_ms=dur_ms, tokens_per_sec=68.0)
+            self.append_chat_memory("assistant", reply, model_name=model, ttft_ms=dur_ms, tokens_per_sec=68.0, route_trace=route_trace)
             with self.lock:
                 task["step_index"] = task["step_total"]
                 task["status"] = "completed"
                 task["reply"] = reply
                 task["reply_model"] = model
+                task["route_trace"] = route_trace
                 task["reply_metrics"] = {"ttft_ms": dur_ms, "tokens_per_sec": 68.0, "duration_ms": dur_ms}
-                task["step_label_zh"] = f"{model} 已回复（{dur_ms} ms）"
-                task["step_label_en"] = f"{model} replied ({dur_ms} ms)"
+                task["step_label_zh"] = f"{self._short_model_name(model)} 已回复（{dur_ms} ms）"
+                task["step_label_en"] = f"{self._short_model_name(model)} replied ({dur_ms} ms)"
                 if "command_plan" in task:
                     task["command_plan"]["execution"].update(
                         {"status": "completed", "exit_code": 0, "duration_ms": dur_ms, "output": reply}
@@ -4327,11 +4458,27 @@ class SparkState:
             self.broker.publish("task_updated", task)
             return
 
+        # Live 3-Tier Organization Architecture Dispatch (① Small Router -> ② Main / Explicit Target / ③ Vision)
+        org = self.get_model_architecture(cached=True)
+        org_roles = org.get("roles") or {}
+        router_m = str((org_roles.get("router_search") or {}).get("model") or "")
+        org_main_m = str((org_roles.get("main_reasoning") or {}).get("model") or "")
+        org_vision_m = str((org_roles.get("vision") or {}).get("model") or "")
+
+        explicit_m, clean_prompt = self._resolve_explicit_target_model(prompt, runnable_models)
+        effective_prompt = clean_prompt or prompt
+        route_trace: str | None = None
+
+        if explicit_m:
+            model = explicit_m
+
         model_entry = next((m for m in runnable_models if m["name"] == model), runnable_models[0])
         model = str(model_entry["name"])
         vision_auto_switched = False
         if images_b64 and not model_entry.get("supports_vision"):
-            vision_entry = next((m for m in runnable_models if m.get("supports_vision")), None)
+            vision_entry = next((m for m in runnable_models if m["name"] == org_vision_m and m.get("supports_vision")), None)
+            if not vision_entry:
+                vision_entry = next((m for m in runnable_models if m.get("supports_vision")), None)
             if not vision_entry:
                 with self.lock:
                     task["status"] = "blocked"
@@ -4347,13 +4494,59 @@ class SparkState:
             model_entry = vision_entry
             model = str(vision_entry["name"])
             vision_auto_switched = True
+            route_trace = f"① 组织分流 → ③ 视觉 {self._short_model_name(model)}"
+        elif images_b64:
+            route_trace = f"① 组织分流 → ③ 视觉 {self._short_model_name(model)}"
+        elif explicit_m:
+            route_trace = f"① 组织调度 → {self._short_model_name(model)}（定向转发）"
+        elif org.get("has_dedicated_small_router") and router_m and router_m != model:
+            # Active Tier ① Small Router (1.5G co-resident) classifies intent & optional model handoff before Tier ②
+            short_r = self._short_model_name(router_m)
+            with self.lock:
+                task["step_index"] = 1
+                task["step_label_zh"] = f"① {short_r} 正在调度分流…"
+                task["step_label_en"] = f"1. {short_r} routing…"
+                task["updated_at"] = utc_now_iso()
+                self._save_task(task)
+            self.broker.publish("task_updated", task)
+
+            avail_tags = ", ".join(m["name"] for m in runnable_models)
+            router_sys = (
+                "你是 RTX Spark 的 ① 调度小模型。判断用户是否在指定某个具体模型回答，或交给 ② 主力模型。\n"
+                f"可用模型列表：{avail_tags}\n"
+                "仅输出严格 JSON：{\"route\":\"main\"|\"target\",\"model\":\"若指定具体模型填列表中精确名称，否则留空\",\"clean_prompt\":\"若含转发指令则保留纯问题，否则留空\"}。"
+            )
+            parsed_r, _, r_ms = self._call_small_router_json(router_sys, prompt, timeout=12)
+            routed_to_target = False
+            if parsed_r:
+                cand_m = str(parsed_r.get("model") or "").strip()
+                if parsed_r.get("route") == "target" and cand_m:
+                    hit = next((m for m in runnable_models if m["name"].lower() == cand_m.lower()), None)
+                    if hit:
+                        model_entry = hit
+                        model = str(hit["name"])
+                        routed_to_target = True
+                        cp = str(parsed_r.get("clean_prompt") or "").strip()
+                        if cp:
+                            effective_prompt = cp
+                route_trace = (
+                    f"① {short_r} {r_ms}ms → {self._short_model_name(model)}"
+                    if routed_to_target
+                    else f"① {short_r} {r_ms}ms → ② {self._short_model_name(model)}"
+                )
+            else:
+                route_trace = f"① 组织分流 → ② {self._short_model_name(model)}"
+        else:
+            route_trace = f"② {self._short_model_name(model)}"
 
         backend = str(model_entry.get("backend") or "ollama")
+        short_target = self._short_model_name(model)
         with self.lock:
             task["step_index"] = 2
+            task["route_trace"] = route_trace
             vis_note = "（自动切至看图模型）" if vision_auto_switched else ("（视觉看图）" if images_b64 else "")
-            task["step_label_zh"] = f"正在按需唤醒 {model}{vis_note}…"
-            task["step_label_en"] = f"Waking {model} on demand…"
+            task["step_label_zh"] = f"{route_trace or short_target}{vis_note} · 生成中…"
+            task["step_label_en"] = f"{route_trace or short_target} · generating…"
             if "command_plan" in task:
                 cmd_prefix = "cloud-api chat" if backend == "cloud_api" else ("llama-server chat" if backend == "llama_cpp" else "ollama chat")
                 task["command_plan"]["intermediate_command"] = f"{cmd_prefix} --model {model} --keep-alive {keep_alive}" + (" --vision" if images_b64 else "")
@@ -4368,18 +4561,23 @@ class SparkState:
             else "暂无实时硬件采样"
         )
         models_line = ", ".join(
-            f"{m['name']} ({m['size_gb']}GB {m.get('backend', 'ollama')}{', 支持看图' if m.get('supports_vision') else ''})"
-            if m.get("size_gb")
-            else str(m["name"])
-            for m in runnable_models[:8]
+            f"{self._short_model_name(m['name'])}[{m['name']}] ({'云端0G' if m.get('backend') == 'cloud_api' else str(m.get('size_gb') or '?') + 'GB ' + str(m.get('backend', 'ollama'))}{', 看图' if m.get('supports_vision') else ''})"
+            for m in runnable_models
+        )
+        org_line = (
+            f"①调度={self._short_model_name(router_m)} | "
+            f"②主力={self._short_model_name(org_main_m)} | "
+            f"③视觉={self._short_model_name(org_vision_m)} | "
+            f"当前由 {self._short_model_name(model)}（{model}）执行"
         )
         aliases_line = ", ".join(f"{k}={v}" for k, v in aliases.items()) if aliases else "暂无"
         roots_line = ", ".join(roots[:6]) if roots else "暂无"
 
         sys_prompt = (
-            "你是运行在用户无屏 Windows RTX 工作站上的本地助手 RTX Spark。\n"
+            "你是运行在用户无屏 Windows RTX 工作站上的本地与云端协同助手 RTX Spark。\n"
             f"当前实时硬件状态：{gpu_line}\n"
-            f"当前本机可直接运行的模型：{models_line}\n"
+            f"当前三层模型组织架构：{org_line}\n"
+            f"当前全部可用模型（本地+云端）：{models_line}\n"
             f"已记住的目录别名：{aliases_line}\n"
             f"已授权可检索目录：{roots_line}\n"
             "要求：请用自然、平实、简洁的中文（若用户用英文则用英文）直接给出事实和建议，不要编造不存在的文件或数据；"
@@ -4427,7 +4625,7 @@ class SparkState:
                     raise RuntimeError("云端 API 网关未配置")
                 site, api_key = gw
                 cloud_id = str(model_entry.get("cloud_model_id") or model.removeprefix("cloud:"))
-                messages.append({"role": "user", "content": prompt})
+                messages.append({"role": "user", "content": effective_prompt})
                 payload = {
                     "model": cloud_id,
                     "messages": messages,
@@ -4475,12 +4673,12 @@ class SparkState:
             elif backend == "llama_cpp":
                 llama_url = self._ensure_llama_server(model_entry)
                 if images_b64:
-                    user_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+                    user_parts: list[dict[str, Any]] = [{"type": "text", "text": effective_prompt}]
                     for b64_img in images_b64:
                         user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"}})
                     messages.append({"role": "user", "content": user_parts})
                 else:
-                    messages.append({"role": "user", "content": prompt})
+                    messages.append({"role": "user", "content": effective_prompt})
 
                 payload = {
                     "model": model,
@@ -4531,7 +4729,7 @@ class SparkState:
                 # keeping small <=6GB router co-resident alongside Qwen4!
                 if float(model_entry.get("size_gb") or 99.0) >= 10.0:
                     self._stop_llama_server()
-                user_msg: dict[str, Any] = {"role": "user", "content": prompt}
+                user_msg: dict[str, Any] = {"role": "user", "content": effective_prompt}
                 if images_b64:
                     user_msg["images"] = images_b64
                 messages.append(user_msg)
@@ -4612,11 +4810,14 @@ class SparkState:
         ttft_final = ttft_ms if ttft_ms is not None else dur_ms
         tps_final = tps if tps is not None else round(max(1, token_count) / max(0.1, (dur_ms - ttft_final) / 1000.0), 1)
 
-        self.append_chat_memory("assistant", cleaned, model_name=model, ttft_ms=ttft_final, tokens_per_sec=tps_final)
+        self.append_chat_memory("assistant", cleaned, model_name=model, ttft_ms=ttft_final, tokens_per_sec=tps_final, route_trace=route_trace)
         self._refresh_passive_inference_real()
 
         with self.lock:
+            prev_sel = self.inference.get("selected_model")
             eval_res = self._record_model_run(model, ttft_ms=ttft_final, tps=tps_final)
+            if (explicit_m or vision_auto_switched) and prev_sel:
+                eval_res["selected_model"] = prev_sel
             self.inference.update(
                 {
                     "last_probe_at": utc_now_iso(),

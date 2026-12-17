@@ -248,6 +248,7 @@ struct ChatMessageItem: Decodable, Identifiable, Hashable {
     let tokens_per_sec: Double?
     let attachments: [ChatAttachment]?
     let created_at: String?
+    let route_trace: String?
 }
 
 struct SelfCheckModelItem: Decodable, Identifiable {
@@ -590,8 +591,8 @@ extension SparkSummary {
             stress_state: StressState(active: false, mode: nil, target_name: nil, started_at: nil, max_temp_c: 88.0),
             memory: MemorySummary(alias_count: 0, chat_turns: 1, aliases: [:]),
             chat_history: [
-                ChatMessageItem(id: "demo_u1", role: "user", content: "现在显存和温度怎么样，适合跑哪个模型？", model_name: nil, ttft_ms: nil, tokens_per_sec: nil, attachments: [], created_at: "14:45"),
-                ChatMessageItem(id: "demo_a1", role: "assistant", content: "当前显存 14.2/48 GB、温度 67°C，运行稳定。可直接用 qwen4 或 qwen3.8 处理对话与看图任务。", model_name: "qwen4:14b-q4_K_M", ttft_ms: 184, tokens_per_sec: 68.4, attachments: [], created_at: "14:45"),
+                ChatMessageItem(id: "demo_u1", role: "user", content: "现在显存和温度怎么样，适合跑哪个模型？", model_name: nil, ttft_ms: nil, tokens_per_sec: nil, attachments: [], created_at: "14:45", route_trace: nil),
+                ChatMessageItem(id: "demo_a1", role: "assistant", content: "当前显存 14.2/48 GB、温度 67°C，运行稳定。可直接用 qwen4 或 qwen3.8 处理对话与看图任务。", model_name: "qwen4:14b-q4_K_M", ttft_ms: 184, tokens_per_sec: 68.4, attachments: [], created_at: "14:45", route_trace: "① Hunyuan-1.8B 280ms → ② Qwen4-14B"),
             ],
             external_processes: [
                 ExternalProcessItem(name: "ollama", pid: 21420, ram_mb: 18)
@@ -2465,7 +2466,7 @@ struct ModelPickerMenu: View {
 
         Menu {
             Button(action: { store.selectMonitoredModel(mode: "auto") }) {
-                Text((mode == "auto" ? "✓ " : "") + l.t("智能体自动选模", "Agent Auto"))
+                Text((mode == "auto" ? "✓ " : "") + l.t("组织架构自动调度", "Org Auto-Route"))
             }
             if !runnable.isEmpty {
                 Divider()
@@ -3188,7 +3189,7 @@ struct DetailDrawerView: View {
                 .help(l.t("选择本地图片文件", "Pick local image"))
 
                 TextField(
-                    l.t("输入问题、发截图，或说「启动双烤 / 模型自检」…", "Ask, attach screenshot, or say 'model self-check'…"),
+                    l.t("提问、贴图，或「发给 v4.1 / 启动双烤」…", "Ask, attach image, or say '@v4.1 / self-check'…"),
                     text: $store.promptText
                 )
                     .textFieldStyle(.plain)
@@ -3362,6 +3363,13 @@ struct DetailDrawerView: View {
                                         .foregroundColor(c.disabled)
                                 }
                                 Spacer()
+                            }
+                            if let rt = msg.route_trace, !rt.isEmpty {
+                                Text(rt)
+                                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                                    .foregroundColor(c.muted)
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(Capsule().fill(c.pillSubtleFill))
                             }
                             Text(msg.content)
                                 .font(.system(size: store.chatFontSize))

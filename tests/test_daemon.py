@@ -563,6 +563,18 @@ class TestSparkDaemon(unittest.TestCase):
         code_cplan, cplan = self._req("/v1/plan", "POST", {"prompt": "分析下架构"})
         self.assertEqual(code_cplan, 200)
         self.assertIn("cloud-api chat", cplan["command_plan"]["intermediate_command"])
+
+        # Cross-model natural dispatch (e.g. '把问题发给 v4.1 问题 今天什么安排') routes directly to cloud:deepseek-v4.1-flash
+        code_d, disp_task = self._req("/v1/tasks", "POST", {"prompt": "把问题发给 v4.1 问题 今天什么安排"})
+        self.assertEqual(code_d, 201)
+        self.assertEqual(disp_task["task"]["conditions"]["model"], "cloud:deepseek-v4.1-flash")
+        time.sleep(0.25)
+        _, sum_disp = self._req("/v1/summary")
+        last_a = [m for m in (sum_disp.get("chat_history") or []) if m.get("role") == "assistant"][-1]
+        self.assertEqual(last_a.get("model_name"), "cloud:deepseek-v4.1-flash")
+        self.assertIn("今天什么安排", last_a.get("content") or "")
+        self.assertTrue(last_a.get("route_trace"))
+
         self._req("/v1/models/role", "POST", {"role": "reset_all"})
 
         # 5. Live 3-stage architecture pipeline test completes cleanly
