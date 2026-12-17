@@ -684,9 +684,17 @@ class SparkState:
             home = Path.home()
             for sub in ("Desktop", "Documents", "Videos", "Downloads", "Pictures"):
                 cand = home / sub
-                if cand.is_dir():
-                    _add(str(cand))
+                try:
+                    if cand.is_dir():
+                        _add(str(cand))
+                except OSError:
+                    continue
         return roots
+
+    _ALWAYS_BLOCKED_PATH_SEGMENTS = frozenset({
+        ".ssh", ".rtx-spark", ".gnupg", ".aws", ".kube", "credentials", "sam", "ntuser.dat",
+    })
+    _RELATIVE_BLOCKED_PATH_SEGMENTS = _ALWAYS_BLOCKED_PATH_SEGMENTS | frozenset({"appdata"})
 
     def _is_dir_within_authorized_roots(self, raw_path: str) -> tuple[bool, str, str]:
         if not raw_path or not isinstance(raw_path, str):
@@ -697,11 +705,8 @@ class SparkState:
         except OSError as exc:
             return False, f"无法解析目录路径：{exc}", f"Invalid directory path: {exc}"
 
-        blocked_segments = {
-            ".ssh", ".rtx-spark", ".gnupg", ".aws", ".kube", "appdata", "credentials", "sam", "ntuser.dat",
-        }
         parts = [p.lower() for p in Path(real_target).parts]
-        if any(seg in blocked_segments for seg in parts):
+        if any(seg in self._ALWAYS_BLOCKED_PATH_SEGMENTS for seg in parts):
             return (
                 False,
                 f"拒绝保存目录别名：路径 {raw_path} 包含受保护敏感目录",
@@ -717,14 +722,27 @@ class SparkState:
             )
 
         target_cmp = os.path.normcase(real_target)
+        hit_protected = False
         for root in roots:
             try:
                 real_root = os.path.realpath(root)
                 root_cmp = os.path.normcase(real_root)
-                if os.path.commonpath([target_cmp, root_cmp]) == root_cmp:
-                    return True, "", ""
+                if os.path.commonpath([target_cmp, root_cmp]) != root_cmp:
+                    continue
+                rel = os.path.relpath(target_cmp, root_cmp)
+                rel_parts = [] if rel == "." else [p.lower() for p in Path(rel).parts]
+                if any(seg in self._RELATIVE_BLOCKED_PATH_SEGMENTS for seg in rel_parts):
+                    hit_protected = True
+                    continue
+                return True, "", ""
             except (ValueError, OSError):
                 continue
+        if hit_protected:
+            return (
+                False,
+                f"拒绝保存目录别名：路径 {raw_path} 包含受保护敏感目录",
+                f"Alias path '{raw_path}' contains a protected directory segment",
+            )
         return (
             False,
             f"拒绝保存目录别名：路径 {raw_path} 不在已授权目录（--media-root）范围内",
@@ -742,11 +760,8 @@ class SparkState:
         if not os.path.isfile(real_target):
             return None
 
-        blocked_segments = {
-            ".ssh", ".rtx-spark", ".gnupg", ".aws", ".kube", "appdata", "credentials", "sam", "ntuser.dat",
-        }
         parts = [p.lower() for p in Path(real_target).parts]
-        if any(seg in blocked_segments for seg in parts):
+        if any(seg in self._ALWAYS_BLOCKED_PATH_SEGMENTS for seg in parts):
             return None
 
         target_cmp = os.path.normcase(real_target)
@@ -754,15 +769,20 @@ class SparkState:
             try:
                 real_root = os.path.realpath(root)
                 root_cmp = os.path.normcase(real_root)
-                if os.path.commonpath([target_cmp, root_cmp]) == root_cmp:
-                    return real_target
+                if os.path.commonpath([target_cmp, root_cmp]) != root_cmp:
+                    continue
+                rel = os.path.relpath(target_cmp, root_cmp)
+                rel_parts = [] if rel == "." else [p.lower() for p in Path(rel).parts]
+                if any(seg in self._RELATIVE_BLOCKED_PATH_SEGMENTS for seg in rel_parts):
+                    continue
+                return real_target
             except (ValueError, OSError):
                 continue
         return None
 
     def build_media_preview(self, raw_path: str) -> tuple[int, str, bytes | dict[str, Any]]:
         """Returns (http_status, content_type, bytes_or_json_dict) for an authorized file."""
-        if self.cfg.demo and raw_path.startswith("D:\\"):
+        if self.cfg.demo and raw_path.startswith("D:\\") and not os.path.exists(raw_path):
             demo_png = os.path.join(self.screenshots_dir, "demo_preview.png")
             if not os.path.exists(demo_png):
                 _generate_demo_desktop_png(demo_png, width=480, height=270)
@@ -7469,7 +7489,7 @@ def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
                 if not target_path:
                     self._send_json(400, {"error": "path_required"})
                     return
-                if state.cfg.demo and target_path.startswith("D:\\"):
+                if state.cfg.demo and target_path.startswith("D:\\") and not os.path.exists(target_path):
                     demo_body = f"RTX Spark demo file placeholder for {target_path}\n".encode("utf-8")
                     fname = os.path.basename(target_path.replace("\\", "/")) or "demo_clip.txt"
                     self.send_response(200)

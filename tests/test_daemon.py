@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -18,6 +19,15 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "daemon"))
 
 import spark_daemon  # noqa: E402
+
+
+def _wait_until(predicate, timeout: float = 4.0, step: float = 0.03) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(step)
+    return bool(predicate())
 
 
 class TestSparkDaemon(unittest.TestCase):
@@ -51,7 +61,29 @@ class TestSparkDaemon(unittest.TestCase):
         self.state.stop_event.set()
         self.server.shutdown()
         self.server.server_close()
-        self.tmpdir.cleanup()
+        path = self.tmpdir.name
+        for attempt in range(10):
+            try:
+                self.tmpdir.cleanup()
+                if not os.path.exists(path):
+                    return
+            except OSError:
+                if attempt < 9:
+                    time.sleep(0.1)
+        shutil.rmtree(path, ignore_errors=True)
+
+    @staticmethod
+    def _task_status(state: spark_daemon.SparkState, task_id: str) -> str:
+        with state.lock:
+            return str(state.tasks[task_id]["status"])
+
+    def _wait_task(self, state: spark_daemon.SparkState, task_id: str, timeout: float = 4.0) -> dict:
+        self.assertTrue(
+            _wait_until(lambda: self._task_status(state, task_id) != "running", timeout=timeout),
+            msg=f"Task {task_id} did not finish within {timeout}s",
+        )
+        with state.lock:
+            return dict(state.tasks[task_id])
 
     def _req(self, path: str, method: str = "GET", body: dict | None = None, auth: bool = True):
         headers = {}
@@ -105,8 +137,8 @@ class TestSparkDaemon(unittest.TestCase):
         self.assertFalse(r2["created"])
         self.assertEqual(r2["task"]["id"], tid)
 
-        # Wait briefly for file scan thread to populate results
-        time.sleep(0.2)
+        # Wait for file scan thread to populate results
+        self._wait_task(self.state, tid)
         _, res = self._req(f"/v1/tasks/{tid}/results")
         self.assertEqual(len(res["results"]), 2)
 
@@ -221,7 +253,7 @@ class TestSparkDaemon(unittest.TestCase):
         self.assertEqual(code3, 201)
         self.assertIn("command_plan", task_resp["task"])
         self.assertEqual(task_resp["task"]["type"], "desktop_screenshot")
-        time.sleep(0.2)
+        self._wait_task(self.state, task_resp["task"]["id"])
         _, summary = self._req("/v1/summary")
         self.assertIsNotNone(summary["virtual_desktop"].get("latest_screenshot"))
 
@@ -262,8 +294,7 @@ class TestSparkDaemon(unittest.TestCase):
         # Non-demo mode without --media-root must NOT fabricate fake demo results
         task, created = offline_state.submit_task({"prompt": "找一下素材"})
         self.assertTrue(created)
-        time.sleep(0.15)
-        saved = offline_state.tasks[task["id"]]
+        saved = self._wait_task(offline_state, task["id"])
         self.assertEqual(saved["status"], "blocked")
         self.assertEqual(saved["results"], [])
 
@@ -289,20 +320,13 @@ class TestSparkDaemon(unittest.TestCase):
             )
         )
         t_search, _ = st_exec.submit_task({"prompt": "帮我看一下 tr 助手那边有什么素材"})
-        time.sleep(0.25)
-        done_search = st_exec.tasks[t_search["id"]]
+        done_search = self._wait_task(st_exec, t_search["id"])
         self.assertEqual(done_search["status"], "completed")
         self.assertTrue(any(r["filename"] == "A001_Interview_RAW.mov" for r in done_search["results"]))
 
         # 3. Controlled shell_exec executes cleanly when allow_exec=True
         t_cmd, _ = st_exec.submit_task({"prompt": "cmd: echo SPARK_EXEC_OK"})
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline:
-            with st_exec.lock:
-                if st_exec.tasks[t_cmd["id"]]["status"] in ("completed", "failed", "blocked"):
-                    break
-            time.sleep(0.05)
-        done_cmd = st_exec.tasks[t_cmd["id"]]
+        done_cmd = self._wait_task(st_exec, t_cmd["id"], timeout=8.0)
         self.assertEqual(done_cmd["status"], "completed")
         self.assertEqual(done_cmd["command_plan"]["execution"]["exit_code"], 0)
         self.assertIn("SPARK_EXEC_OK", done_cmd["command_plan"]["execution"]["output"])
@@ -313,8 +337,8 @@ class TestSparkDaemon(unittest.TestCase):
             spark_daemon.DaemonConfig(demo=False, state_db=db_ro, allow_exec=False)
         )
         t_blk, _ = st_ro.submit_task({"prompt": "cmd: echo SHOULD_BLOCK"})
-        time.sleep(0.2)
-        self.assertEqual(st_ro.tasks[t_blk["id"]]["status"], "blocked")
+        done_blk = self._wait_task(st_ro, t_blk["id"])
+        self.assertEqual(done_blk["status"], "blocked")
 
         # 5. Natural Chinese desktop check routes to desktop_screenshot & never fabricates PNG in real mode
         spec_desk = st_ro.parse_prompt_to_task("帮我看一下 现在桌面怎么样了")
@@ -339,7 +363,7 @@ class TestSparkDaemon(unittest.TestCase):
         code, created = self._req("/v1/tasks", "POST", {"prompt": "可以的，帮我确认下状态"})
         self.assertEqual(code, 201)
         tid = created["task"]["id"]
-        time.sleep(0.25)
+        self._wait_task(self.state, tid)
         _, tasks_resp = self._req("/v1/tasks")
         chat_task = next(t for t in tasks_resp["tasks"] if t["id"] == tid)
         self.assertEqual(chat_task["status"], "completed")
@@ -364,7 +388,8 @@ class TestSparkDaemon(unittest.TestCase):
         code, created = self._req("/v1/tasks", "POST", {"prompt": f"记住 tr助手 在 {alias_dir}"})
         self.assertEqual(code, 201)
         self.assertEqual(created["task"]["type"], "save_alias")
-        time.sleep(0.15)
+        saved_alias_task = self._wait_task(self.state, created["task"]["id"])
+        self.assertEqual(saved_alias_task["status"], "completed")
 
         _, mem = self._req("/v1/memory")
         self.assertEqual(mem["aliases"].get("tr助手"), alias_dir)
@@ -373,7 +398,7 @@ class TestSparkDaemon(unittest.TestCase):
         code2, search_task = self._req("/v1/tasks", "POST", {"prompt": "帮我看一下 tr助手 那边有什么素材"})
         self.assertEqual(code2, 201)
         self.assertEqual(search_task["task"]["type"], "media_search")
-        time.sleep(0.25)
+        self._wait_task(self.state, search_task["task"]["id"])
         _, res = self._req(f"/v1/tasks/{search_task['task']['id']}/results")
         self.assertTrue(any(r["filename"] == "B009_Scene_RAW.MOV" for r in res["results"]))
 
@@ -445,7 +470,7 @@ class TestSparkDaemon(unittest.TestCase):
         atts = created["task"].get("attachments") or []
         self.assertEqual(len(atts), 1)
         self.assertTrue(atts[0]["url"].startswith("/v1/screenshots/att_"))
-        time.sleep(0.2)
+        self._wait_task(self.state, created["task"]["id"])
 
         # Attachment URL is retrievable with Bearer auth
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -469,6 +494,7 @@ class TestSparkDaemon(unittest.TestCase):
         code_sc_nl, sc_task = self._req("/v1/tasks", "POST", {"prompt": "帮我做一下全部模型自检"})
         self.assertEqual(code_sc_nl, 201)
         self.assertEqual(sc_task["task"]["type"], "model_self_check")
+        self._wait_task(self.state, sc_task["task"]["id"])
 
         # 3. Controlled natural language tool launch (图吧工具箱 / 双烤) & stop
         code_tl, tools_resp = self._req("/v1/tools")
@@ -478,13 +504,13 @@ class TestSparkDaemon(unittest.TestCase):
         code_app, app_task = self._req("/v1/tasks", "POST", {"prompt": "帮我启动双烤测试，打开图吧工具箱"})
         self.assertEqual(code_app, 201)
         self.assertEqual(app_task["task"]["type"], "app_action")
-        time.sleep(0.2)
+        self._wait_task(self.state, app_task["task"]["id"])
         _, sum_active = self._req("/v1/summary")
         self.assertTrue(sum_active["stress_state"]["active"])
 
         code_stop, stop_task = self._req("/v1/tasks", "POST", {"prompt": "停止双烤"})
         self.assertEqual(code_stop, 201)
-        time.sleep(0.2)
+        self._wait_task(self.state, stop_task["task"]["id"])
         _, sum_stopped = self._req("/v1/summary")
         self.assertFalse(sum_stopped["stress_state"]["active"])
 
@@ -495,7 +521,10 @@ class TestSparkDaemon(unittest.TestCase):
         code_pull, pull_resp = self._req("/v1/models/pull", "POST", {"model": "qwen3:4b"})
         self.assertEqual(code_pull, 202)
         self.assertEqual(pull_resp["model"], "qwen3:4b")
-        time.sleep(0.4)
+        self.assertTrue(
+            _wait_until(lambda: self._req("/v1/models/pull")[1]["status"] == "completed", timeout=4.0),
+            msg="Demo model pull did not complete in time",
+        )
         _, pull_done = self._req("/v1/models/pull")
         self.assertEqual(pull_done["status"], "completed")
         self.assertEqual(pull_done["percent"], 100)
@@ -586,7 +615,7 @@ class TestSparkDaemon(unittest.TestCase):
         code_d, disp_task = self._req("/v1/tasks", "POST", {"prompt": "把问题发给 v4.1 问题 今天什么安排"})
         self.assertEqual(code_d, 201)
         self.assertEqual(disp_task["task"]["conditions"]["model"], "cloud:deepseek-v4.1-flash")
-        time.sleep(0.25)
+        self._wait_task(self.state, disp_task["task"]["id"])
         _, sum_disp = self._req("/v1/summary")
         last_a = [m for m in (sum_disp.get("chat_history") or []) if m.get("role") == "assistant"][-1]
         self.assertEqual(last_a.get("model_name"), "cloud:deepseek-v4.1-flash")
@@ -598,7 +627,10 @@ class TestSparkDaemon(unittest.TestCase):
         # 5. Live 3-stage architecture pipeline test completes cleanly
         code_test, started = self._req("/v1/models/architecture/test", "POST", {})
         self.assertEqual(code_test, 202)
-        time.sleep(0.45)
+        self.assertTrue(
+            _wait_until(lambda: not self._req("/v1/models/architecture")[1]["last_test"]["running"], timeout=5.0),
+            msg="Demo architecture test did not complete in time",
+        )
         _, arch_after = self._req("/v1/models/architecture")
         self.assertFalse(arch_after["last_test"]["running"])
         self.assertTrue(arch_after["last_test"]["ok"])

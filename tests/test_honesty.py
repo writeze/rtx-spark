@@ -407,6 +407,44 @@ class TestHonestyAndSecurity(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    # 7b. Windows AppData ancestor in explicit --media-root allowed; child AppData & credential dirs still blocked
+    def test_appdata_ancestor_allowed_but_descendant_and_secrets_blocked(self) -> None:
+        # Simulate Windows %TEMP% root: <tmp>/Users/runner/AppData/Local/Temp/media
+        user_home = os.path.join(self.tmpdir.name, "Users", "runner")
+        appdata_temp_media = os.path.join(user_home, "AppData", "Local", "Temp", "media")
+        alias_sub = os.path.join(appdata_temp_media, "Studio_TR_Clips")
+        nested_appdata = os.path.join(appdata_temp_media, "AppData")
+        nested_ssh = os.path.join(appdata_temp_media, ".ssh")
+        outside_file = os.path.join(user_home, "AppData", "Local", "Temp", "secret.txt")
+        for d in (alias_sub, nested_appdata, nested_ssh):
+            os.makedirs(d, exist_ok=True)
+        allowed_file = os.path.join(appdata_temp_media, "captions.srt")
+        nested_appdata_file = os.path.join(nested_appdata, "token.txt")
+        nested_ssh_file = os.path.join(nested_ssh, "id_rsa")
+        for fp in (allowed_file, nested_appdata_file, nested_ssh_file, outside_file):
+            with open(fp, "w", encoding="utf-8") as f:
+                f.write("data")
+
+        # A. Explicit --media-root under AppData/Local/Temp permits files & aliases inside it
+        st_temp = spark_daemon.SparkState(
+            spark_daemon.DaemonConfig(demo=False, media_roots=(appdata_temp_media,), state_db=self._db("appdata_temp"))
+        )
+        self.assertEqual(st_temp._is_path_authorized(allowed_file), os.path.realpath(allowed_file))
+        self.assertTrue(st_temp._is_dir_within_authorized_roots(alias_sub)[0])
+        self.assertIsNone(st_temp._is_path_authorized(outside_file))
+        # Descending into nested AppData or .ssh beneath media_root is still rejected
+        self.assertIsNone(st_temp._is_path_authorized(nested_appdata_file))
+        self.assertFalse(st_temp._is_dir_within_authorized_roots(nested_appdata)[0])
+        self.assertIsNone(st_temp._is_path_authorized(nested_ssh_file))
+        self.assertFalse(st_temp._is_dir_within_authorized_roots(nested_ssh)[0])
+
+        # B. Broad --media-root (e.g. user profile) still blocks descending into AppData
+        st_home = spark_daemon.SparkState(
+            spark_daemon.DaemonConfig(demo=False, media_roots=(user_home,), state_db=self._db("appdata_home"))
+        )
+        self.assertIsNone(st_home._is_path_authorized(allowed_file))
+        self.assertFalse(st_home._is_dir_within_authorized_roots(alias_sub)[0])
+
     # 8. Non-loopback host without --token refused at startup
     def test_non_loopback_without_token_refused(self) -> None:
         for bad_host in ("0.0.0.0", "192.168.1.50", "100.64.0.1", "::"):
