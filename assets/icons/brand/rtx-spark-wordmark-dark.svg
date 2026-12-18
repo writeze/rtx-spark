@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" width="640" height="160" role="img" aria-label="RTX Spark Wordmark (Dark)">
+  <g transform="translate(16 16) scale(0.5)">
+    <path d="M 128.0 24.8 L 212.0 73.3 L 171.73 96.55 L 128.0 71.3 L 84.27 96.55 L 44.0 73.3 Z" fill="#F2F6FC"/>
+    <path d="M 38.63 82.6 L 78.9 105.85 L 78.9 156.35 L 122.63 181.6 L 122.63 228.1 L 38.63 179.6 Z" fill="#C8D3E3"/>
+    <path d="M 217.37 82.6 L 217.37 179.6 L 133.37 228.1 L 133.37 181.6 L 177.1 156.35 L 177.1 105.85 Z" fill="#94A3B8"/>
+    <path d="M 128.0 128.0 L 96.39 109.75 L 128.0 91.5 L 159.61 109.75 Z" fill="#BFEAFF"/>
+    <path d="M 128.0 128.0 L 128.0 164.5 L 96.39 146.25 L 96.39 109.75 Z" fill="#5AC8FA"/>
+    <path d="M 128.0 128.0 L 159.61 109.75 L 159.61 146.25 L 128.0 164.5 Z" fill="#0A84FF"/>
+  </g>
+  <text x="176" y="106" fill="#F1F5F9" font-family="'SF Pro Display', 'SF Pro Text', -apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="74" font-weight="600" letter-spacing="-1.6">RTX Spark</text>
+</svg>

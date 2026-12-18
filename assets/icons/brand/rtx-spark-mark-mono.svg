@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="RTX Spark Monochrome Mark">
+  <g id="mark-body" fill="#0B1220">
+    <path d="M 128.0 24.8 L 212.0 73.3 L 171.73 96.55 L 128.0 71.3 L 84.27 96.55 L 44.0 73.3 Z"/>
+    <path d="M 38.63 82.6 L 78.9 105.85 L 78.9 156.35 L 122.63 181.6 L 122.63 228.1 L 38.63 179.6 Z"/>
+    <path d="M 217.37 82.6 L 217.37 179.6 L 133.37 228.1 L 133.37 181.6 L 177.1 156.35 L 177.1 105.85 Z"/>
+  </g>
+  <g id="mark-accent" fill="#0B1220">
+    <path d="M 128.0 91.5 L 159.61 109.75 L 159.61 146.25 L 128.0 164.5 L 96.39 146.25 L 96.39 109.75 Z"/>
+  </g>
+</svg>

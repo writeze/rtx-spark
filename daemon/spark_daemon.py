@@ -7291,6 +7291,7 @@ class SparkState:
 def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
     pwa_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mobile_pwa.html")
     icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "icons", "AppIcon-1024.png")
+    favicon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "icons", "brand", "rtx-spark-favicon.svg")
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -7365,6 +7366,10 @@ def make_handler(state: SparkState) -> type[BaseHTTPRequestHandler]:
             if path == "/icon.png" and os.path.exists(icon_path):
                 with open(icon_path, "rb") as f:
                     self._send_bytes(200, f.read(), "image/png")
+                return
+            if path == "/favicon.svg" and os.path.exists(favicon_path):
+                with open(favicon_path, "rb") as f:
+                    self._send_bytes(200, f.read(), "image/svg+xml; charset=utf-8")
                 return
 
             if not self._check_auth():

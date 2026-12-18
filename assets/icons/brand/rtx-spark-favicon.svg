@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="RTX Spark Favicon">
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#121722"/>
+  <rect x="11" y="11" width="234" height="234" rx="53" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="6"/>
+  <g transform="translate(128 128) scale(0.80) translate(-128 -128)">
+    <path d="M 128.0 26.0 L 209.41 73.0 L 170.87 95.25 L 128.0 70.5 L 85.13 95.25 L 46.59 73.0 Z" fill="#F8FAFC"/>
+    <path d="M 39.66 85.0 L 78.2 107.25 L 78.2 156.75 L 121.07 181.5 L 121.07 226.0 L 39.66 179.0 Z" fill="#CBD5E1"/>
+    <path d="M 216.34 85.0 L 216.34 179.0 L 134.93 226.0 L 134.93 181.5 L 177.8 156.75 L 177.8 107.25 Z" fill="#94A3B8"/>
+    <path d="M 128.0 128.0 L 95.09 109.0 L 128.0 90.0 L 160.91 109.0 Z" fill="#C2ECFF"/>
+    <path d="M 128.0 128.0 L 128.0 166.0 L 95.09 147.0 L 95.09 109.0 Z" fill="#5AC8FA"/>
+    <path d="M 128.0 128.0 L 160.91 109.0 L 160.91 147.0 L 128.0 166.0 Z" fill="#0A84FF"/>
+  </g>
+</svg>

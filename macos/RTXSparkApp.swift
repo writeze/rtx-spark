@@ -5303,25 +5303,51 @@ struct DetailDrawerView: View {
     }
 }
 
-// MARK: - Custom RTX Spark Monochrome Front-Grille Menu Bar Icon
+// MARK: - Custom RTX Spark Monochrome Cutaway Core Menu Bar Icon
 func makeSparkMenuBarIcon() -> NSImage {
-    let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
-        NSColor.black.setStroke()
+    let img = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
         NSColor.black.setFill()
-        let frame = NSBezierPath(roundedRect: NSRect(x: 1.5, y: 1.5, width: 15, height: 15), xRadius: 3.4, yRadius: 3.4)
-        frame.lineWidth = 1.4
-        frame.stroke()
+        let scale: CGFloat = 18.0 / 256.0
+        let cx: CGFloat = 128.0
+        let cy: CGFloat = 128.0
+        let c30: CGFloat = sqrt(3.0) / 2.0
+        let s30: CGFloat = 0.5
+        let R: CGFloat = 47.0
+        let K: CGFloat = -2.5
+        let D: CGFloat = 8.0 // optical-small widened seam for crisp 18x18 rendering
+        let rc: CGFloat = 38.0
 
-        let coords: [CGFloat] = [4.6, 7.9, 11.2]
-        for (rIdx, y) in coords.enumerated() {
-            for (cIdx, x) in coords.enumerated() {
-                if rIdx == 1 && cIdx == 2 {
-                    NSBezierPath(ovalIn: NSRect(x: x - 0.3, y: y - 0.3, width: 2.8, height: 2.8)).fill()
-                } else {
-                    NSBezierPath(roundedRect: NSRect(x: x, y: y, width: 2.0, height: 2.0), xRadius: 0.4, yRadius: 0.4).fill()
-                }
-            }
+        func iso(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat) -> CGPoint {
+            CGPoint(x: cx + (a - b) * c30, y: cy + (a + b) * s30 - c)
         }
+        func fillPoly(_ pts: [CGPoint], dx: CGFloat = 0, dy: CGFloat = 0) {
+            let p = NSBezierPath()
+            for (idx, pt) in pts.enumerated() {
+                let mapped = NSPoint(x: (pt.x + dx) * scale, y: (pt.y + dy) * scale)
+                if idx == 0 { p.move(to: mapped) } else { p.line(to: mapped) }
+            }
+            p.close()
+            p.fill()
+        }
+
+        // Top cutaway roof
+        fillPoly([iso(-R, -R, R), iso(R, -R, R), iso(R, K, R), iso(K, K, R), iso(K, R, R), iso(-R, R, R)],
+                 dx: 0, dy: -D)
+        // Left cutaway wall
+        fillPoly([iso(-R, R, R), iso(K, R, R), iso(K, R, K), iso(R, R, K), iso(R, R, -R), iso(-R, R, -R)],
+                 dx: -D * c30, dy: D * s30)
+        // Right cutaway wall
+        fillPoly([iso(R, -R, R), iso(R, -R, -R), iso(R, R, -R), iso(R, R, K), iso(R, K, K), iso(R, K, R)],
+                 dx: D * c30, dy: D * s30)
+        // Suspended isometric compute core
+        fillPoly([
+            CGPoint(x: cx, y: cy - rc),
+            CGPoint(x: cx + rc * c30, y: cy - rc * s30),
+            CGPoint(x: cx + rc * c30, y: cy + rc * s30),
+            CGPoint(x: cx, y: cy + rc),
+            CGPoint(x: cx - rc * c30, y: cy + rc * s30),
+            CGPoint(x: cx - rc * c30, y: cy - rc * s30),
+        ])
         return true
     }
     img.isTemplate = true
